@@ -19,7 +19,7 @@ type ProjectWithRelations = Prisma.ProjectGetPayload<{
     floors: {
       include: { areaOptions: true; layouts: true };
     };
-    leads: { include: { feedback: true } };
+    leads: typeof ProjectsService.reviewLeads;
     subscription: true;
     progressMilestones: true;
   };
@@ -88,6 +88,15 @@ export class ProjectsService {
   private static readonly progressOrderBy = {
     orderBy: { sortOrder: 'asc' as const },
   };
+
+  /**
+   * Leads are read only for the rating and reviews shown on public pages.
+   * Never select the buyer's name or phone here: these responses are public.
+   */
+  static readonly reviewLeads = {
+    where: { feedback: { isNot: null } },
+    select: { feedback: { select: { rating: true, comment: true } } },
+  } satisfies Prisma.Project$leadsArgs;
 
   private computeProgress(milestones: { done: boolean }[]) {
     const total = milestones.length;
@@ -207,11 +216,7 @@ export class ProjectsService {
         floors: {
           include: ProjectsService.floorInclude,
         },
-        leads: {
-          include: {
-            feedback: true,
-          },
-        },
+        leads: ProjectsService.reviewLeads,
         subscription: true,
         progressMilestones: ProjectsService.progressOrderBy,
       },
@@ -248,7 +253,7 @@ export class ProjectsService {
         developer: true,
         media: { orderBy: { sortOrder: 'asc' } },
         floors: { include: ProjectsService.floorInclude },
-        leads: { include: { feedback: true } },
+        leads: ProjectsService.reviewLeads,
         subscription: true,
         progressMilestones: ProjectsService.progressOrderBy,
       },
@@ -320,11 +325,7 @@ export class ProjectsService {
         media: {
           orderBy: { sortOrder: 'asc' },
         },
-        leads: {
-          include: {
-            feedback: true,
-          },
-        },
+        leads: ProjectsService.reviewLeads,
         subscription: true,
         progressMilestones: ProjectsService.progressOrderBy,
       },
@@ -499,7 +500,8 @@ export class ProjectsService {
       comment: feedback.comment,
     }));
 
-    const { developer, ...rest } = project;
+    // Leads only feed the reviews above; they never go out in the response.
+    const { developer, leads: _leads, ...rest } = project;
     const progressStats = this.computeProgress(project.progressMilestones ?? []);
 
     return {
