@@ -217,6 +217,8 @@ model Project {
     deliveryDate             String
     imageUrl                 String   @default("")
     videoUrl                 String?
+    /// Скрыт с сайта: не попадает в каталог и открывается только участникам проекта
+    hiddenFromCatalog        Boolean  @default(false) @map("hidden_from_catalog")
     developerId              Int
 
     developer          Developer                  @relation(fields: [developerId], references: [id], onDelete: Cascade)
@@ -399,6 +401,8 @@ model ApartmentUnit {
     buildingId       Int?             @map("building_id")
     meshNode         String?          @map("mesh_node")
     meshMapped       Boolean          @default(false) @map("mesh_mapped")
+    /// Скрыта с сайта: в шахматке покупателя не показывается, в кабинете видна
+    hiddenFromCatalog Boolean         @default(false) @map("hidden_from_catalog")
     createdAt        DateTime         @default(now()) @map("created_at")
     updatedAt        DateTime         @updatedAt @map("updated_at")
 

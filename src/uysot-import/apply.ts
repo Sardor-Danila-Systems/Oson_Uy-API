@@ -12,6 +12,11 @@ export interface ApplyOptions {
   replace: boolean;
   /** Кто запускает импорт — для журнала изменений */
   developerId: number | null;
+  /**
+   * Пробный импорт: новые квартиры скрыты с сайта, а уже показанные на сайте
+   * квартиры не меняются (договоры к ним всё равно привязываются).
+   */
+  hidden?: boolean;
 }
 
 export interface ApplyResult {
@@ -22,7 +27,7 @@ export interface ApplyResult {
     contracts: number;
     customers: number;
   };
-  apartments: { created: number; updated: number };
+  apartments: { created: number; updated: number; keptPublic: number };
   customers: number;
   contracts: number;
   payments: number;
@@ -130,6 +135,7 @@ export async function applyPlan(
           sectionKey: true,
           number: true,
           crmMetadata: true,
+          hiddenFromCatalog: true,
         },
       });
       const aptId = new Map<string, number>();
@@ -138,6 +144,7 @@ export async function applyPlan(
       );
       const toCreate: PlanApartment[] = [];
       let updated = 0;
+      let keptPublic = 0;
       for (const a of plan.apartments) {
         const ex = byLocation.get(`${a.projectId}|${a.sectionKey}|${a.number}`);
         if (!ex) {
@@ -145,6 +152,10 @@ export async function applyPlan(
           continue;
         }
         aptId.set(a.key, ex.id);
+        if (opts.hidden && !ex.hiddenFromCatalog) {
+          keptPublic++;
+          continue;
+        }
         const meta =
           ex.crmMetadata &&
           typeof ex.crmMetadata === 'object' &&
@@ -179,6 +190,7 @@ export async function applyPlan(
             renovationState: a.renovationState,
             crmMetadata: a.crmMetadata as Prisma.InputJsonValue,
             sortOrder: a.floor * 100 + numberOrder(a.number),
+            hiddenFromCatalog: !!opts.hidden,
           })),
           select: { id: true, projectId: true, sectionKey: true, number: true },
         });
@@ -416,7 +428,7 @@ export async function applyPlan(
       return {
         projectIds,
         deleted,
-        apartments: { created: toCreate.length, updated },
+        apartments: { created: toCreate.length, updated, keptPublic },
         customers: customers.length,
         contracts: contracts.length,
         payments: payments.length,

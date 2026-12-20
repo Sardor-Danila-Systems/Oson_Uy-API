@@ -30,6 +30,7 @@ import { ProjectMemberGuard } from '../common/guards/project-member.guard';
 import { Request } from 'express';
 import { ApartmentsService } from '../apartments/apartments.service';
 import { FilterApartmentDto } from '../apartments/dto/filter-apartment.dto';
+import { AuthService } from '../auth/auth.service';
 
 @ApiTags('projects')
 @Controller('projects')
@@ -37,7 +38,26 @@ export class ProjectsController {
   constructor(
     private readonly projectsService: ProjectsService,
     private readonly apartmentsService: ApartmentsService,
+    private readonly authService: AuthService,
   ) {}
+
+  /**
+   * Кто смотрит публичную страницу: id застройщика, если запрос пришёл из
+   * кабинета с токеном, иначе undefined. Нужен, чтобы участникам проекта
+   * были видны скрытые с сайта проекты и квартиры.
+   */
+  private async viewerId(request: Request): Promise<number | undefined> {
+    const header = request.headers.authorization;
+    if (!header?.startsWith('Bearer ')) return undefined;
+    try {
+      const developer = await this.authService.resolveDeveloperByToken(
+        header.slice('Bearer '.length),
+      );
+      return developer.id;
+    } catch {
+      return undefined;
+    }
+  }
 
   @Post()
   @UseGuards(DeveloperAuthGuard)
@@ -113,8 +133,11 @@ export class ProjectsController {
     description: 'Project details with developer and floors',
   })
   @ApiResponse({ status: 404, description: 'Project not found' })
-  findOne(@Param('id', ParseIntPipe) id: number) {
-    return this.projectsService.findOne(id);
+  async findOne(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() request: Request,
+  ) {
+    return this.projectsService.findOne(id, await this.viewerId(request));
   }
 
   @Get(':id/full')
@@ -125,25 +148,36 @@ export class ProjectsController {
     description: 'Project full details with floors, layouts, and area options',
   })
   @ApiResponse({ status: 404, description: 'Project not found' })
-  findFull(@Param('id', ParseIntPipe) id: number) {
-    return this.projectsService.findFullById(id);
+  async findFull(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() request: Request,
+  ) {
+    return this.projectsService.findFullById(id, await this.viewerId(request));
   }
 
   @Get(':id/progress')
   @ApiOperation({ summary: 'Get project progress milestones and percent' })
   @ApiParam({ name: 'id', description: 'Project ID', type: Number })
-  getProgress(@Param('id', ParseIntPipe) id: number) {
-    return this.projectsService.getProgress(id);
+  async getProgress(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() request: Request,
+  ) {
+    return this.projectsService.getProgress(id, await this.viewerId(request));
   }
 
   @Get(':id/apartments')
   @ApiOperation({ summary: 'Public apartment list (chessboard / catalog)' })
   @ApiParam({ name: 'id', description: 'Project ID', type: Number })
-  listApartmentsPublic(
+  async listApartmentsPublic(
     @Param('id', ParseIntPipe) id: number,
     @Query() query: FilterApartmentDto,
+    @Req() request: Request,
   ) {
-    return this.apartmentsService.listPublic(id, query);
+    return this.apartmentsService.listPublic(
+      id,
+      query,
+      await this.viewerId(request),
+    );
   }
 
   @Patch(':id/building-progress')

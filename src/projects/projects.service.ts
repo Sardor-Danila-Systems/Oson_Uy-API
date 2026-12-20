@@ -193,7 +193,7 @@ export class ProjectsService {
   }
 
   async findAll(filters?: FilterProjectDto) {
-    const where: Prisma.ProjectWhereInput = {};
+    const where: Prisma.ProjectWhereInput = { hiddenFromCatalog: false };
 
     if (filters?.location) {
       where.location = { contains: filters.location, mode: 'insensitive' };
@@ -266,8 +266,28 @@ export class ProjectsService {
     return filtered.map((project) => this.enrichProject(project));
   }
 
-  async findOne(id: number) {
+  /**
+   * Скрытый с сайта проект видят только его участники; для остальных его нет.
+   */
+  private async assertVisible(
+    project: { id: number; hiddenFromCatalog: boolean },
+    viewerDeveloperId?: number,
+  ) {
+    if (!project.hiddenFromCatalog) return;
+    const member = viewerDeveloperId
+      ? await this.prisma.projectMember.findFirst({
+          where: { projectId: project.id, developerId: viewerDeveloperId },
+          select: { id: true },
+        })
+      : null;
+    if (!member) {
+      throw new NotFoundException(`Project with ID ${project.id} not found`);
+    }
+  }
+
+  async findOne(id: number, viewerDeveloperId?: number) {
     const project = await this.loadProjectOrThrow(id);
+    await this.assertVisible(project, viewerDeveloperId);
     const enriched = this.enrichProject(project);
     const [siblingProjects, nearbyProjects] = await Promise.all([
       this.findSiblingProjects(project),
@@ -276,8 +296,8 @@ export class ProjectsService {
     return { ...enriched, siblingProjects, nearbyProjects };
   }
 
-  async findFullById(id: number) {
-    return this.findOne(id);
+  async findFullById(id: number, viewerDeveloperId?: number) {
+    return this.findOne(id, viewerDeveloperId);
   }
 
   async update(id: number, updateProjectDto: UpdateProjectDto) {
@@ -357,7 +377,11 @@ export class ProjectsService {
 
   private async findSiblingProjects(project: ProjectWithRelations) {
     const rows = await this.prisma.project.findMany({
-      where: { developerId: project.developerId, id: { not: project.id } },
+      where: {
+        developerId: project.developerId,
+        id: { not: project.id },
+        hiddenFromCatalog: false,
+      },
       take: 12,
       orderBy: { id: 'desc' },
       select: ProjectsService.carouselSelect,
@@ -383,6 +407,7 @@ export class ProjectsService {
       const withCoords = await this.prisma.project.findMany({
         where: {
           id: { not: project.id },
+          hiddenFromCatalog: false,
           latitude: { not: null },
           longitude: { not: null },
           location: { equals: project.location, mode: 'insensitive' },
@@ -409,6 +434,7 @@ export class ProjectsService {
       const rows = await this.prisma.project.findMany({
         where: {
           id: { notIn: [...picked] },
+          hiddenFromCatalog: false,
           district: { equals: project.district, mode: 'insensitive' },
         },
         take: limit - out.length + 5,
@@ -421,6 +447,7 @@ export class ProjectsService {
       const rows = await this.prisma.project.findMany({
         where: {
           id: { notIn: [...picked] },
+          hiddenFromCatalog: false,
           location: { equals: project.location, mode: 'insensitive' },
         },
         take: limit - out.length + 8,
@@ -538,8 +565,13 @@ export class ProjectsService {
     };
   }
 
-  async getProgress(projectId: number) {
-    await this.loadProjectOrThrow(projectId);
+  async getProgress(projectId: number, viewerDeveloperId?: number) {
+    const project = await this.loadProjectOrThrow(projectId);
+    await this.assertVisible(project, viewerDeveloperId);
+    return this.progressOf(projectId);
+  }
+
+  private async progressOf(projectId: number) {
     const rows = await this.prisma.projectProgressMilestone.findMany({
       where: { projectId },
       orderBy: { sortOrder: 'asc' },
@@ -658,7 +690,7 @@ export class ProjectsService {
         : []),
     ]);
 
-    return this.getProgress(projectId);
+    return this.progressOf(projectId);
   }
 
   /**

@@ -106,6 +106,14 @@ export class CreateProjectDto {
   @IsBoolean()
   hasInstallment?: boolean;
 
+  @ApiProperty({
+    description: 'Скрыть проект с сайта (виден только в кабинете)',
+    required: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  hiddenFromCatalog?: boolean;
+
   @ApiProperty({ description: 'Number of buildings', required: false })
   @IsOptional()
   @Type(() => Number)

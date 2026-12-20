@@ -38,12 +38,19 @@ export class Scenes3DService {
 
   /** Scene state for the WebGL viewer: published manifest + live apartment data. */
   async getPublicScene(projectId: number) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { hiddenFromCatalog: true },
+    });
+    if (!project || project.hiddenFromCatalog) {
+      throw new NotFoundException('Project not found');
+    }
     const scene = await this.prisma.scene3D.findUnique({
       where: { projectId },
     });
 
     const apartments = await this.prisma.apartmentUnit.findMany({
-      where: { projectId, meshNode: { not: null } },
+      where: { projectId, meshNode: { not: null }, hiddenFromCatalog: false },
       select: {
         id: true,
         meshNode: true,

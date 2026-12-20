@@ -13,6 +13,13 @@
  *     --project "Avenue Plaza=12" --project "Marg'ilon Plaza=13"      # отчёт, база не меняется
  *   npm run import:uysot -- … --apply                                  # записать
  *   npm run import:uysot -- … --apply --replace                        # заменить прежний импорт
+ *   npm run import:uysot -- … --apply --hidden                         # пробно: новые квартиры скрыты с сайта
+ *
+ * Пробный импорт (--hidden) не трогает то, что видят покупатели: новые квартиры
+ * помечаются «скрыто с сайта», уже показанные квартиры не меняются. Чтобы
+ * открыть данные на сайте после перехода:
+ *   UPDATE apartments SET hidden_from_catalog = false WHERE project_id IN (…);
+ *   UPDATE projects   SET hidden_from_catalog = false WHERE id IN (…);
  *
  * Параметры:
  *   --leads-project <id>     куда положить клиентов без договоров (по умолчанию первый проект)
@@ -69,6 +76,7 @@ async function main() {
   }
   const apply = flag('--apply');
   const replace = flag('--replace');
+  const hidden = flag('--hidden');
   const developerId = arg('--developer') ? Number(arg('--developer')) : null;
   const reportPath = arg('--report') ?? 'uysot-import-report.md';
   const asOf = arg('--as-of')
@@ -120,6 +128,32 @@ async function main() {
     plan.warnings.unshift(...ex.scheduleIssues);
     const rec = reconcilePlan(ex, plan, asOf);
 
+    // Какие квартиры из выгрузки уже есть в проектах (совпадение по блоку и номеру)
+    const existingUnits = await prisma.apartmentUnit.findMany({
+      where: { projectId: { in: [...projects.values()] } },
+      select: {
+        projectId: true,
+        sectionKey: true,
+        number: true,
+        hiddenFromCatalog: true,
+      },
+    });
+    const existingByLoc = new Map(
+      existingUnits.map((u) => [
+        `${u.projectId}|${u.sectionKey}|${u.number}`,
+        u,
+      ]),
+    );
+    const matched = plan.apartments
+      .map((a) =>
+        existingByLoc.get(`${a.projectId}|${a.sectionKey}|${a.number}`),
+      )
+      .filter((u) => u !== undefined);
+    console.log(
+      `Квартир уже в проектах: ${existingUnits.length}; совпадают с выгрузкой: ${matched.length}` +
+        ` (из них на сайте: ${matched.filter((u) => !u.hiddenFromCatalog).length}).`,
+    );
+
     const noSchedule = plan.contracts.filter(
       (c) =>
         c.status === 'ACTIVE' &&
@@ -136,7 +170,7 @@ async function main() {
         );
       }
       console.log('Записываю в базу…');
-      applied = await applyPlan(prisma, plan, { replace, developerId });
+      applied = await applyPlan(prisma, plan, { replace, developerId, hidden });
       dbChecks = await reconcileDb(prisma, plan, applied.projectIds);
     }
 
