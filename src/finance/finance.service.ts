@@ -274,8 +274,8 @@ export class FinanceService {
           paidUzs: f.paidUzs.toString(),
           totalUzs: c.totalPriceUzs.toString(),
           currency: c.currency,
-          overdueAmount: f.overdueAmount.toString(),
-          remainingAmount: f.remainingAmount.toString(),
+          overdueAmount: Number(f.overdueAmount),
+          remainingAmount: Number(f.remainingAmount),
         };
       })
       .sort((a, b) => b.overdueDays - a.overdueDays);
