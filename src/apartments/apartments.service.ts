@@ -95,12 +95,36 @@ export class ApartmentsService {
     }
   }
 
-  async listPublic(projectId: number, query: FilterApartmentDto) {
-    await this.ensureProjectExists(projectId);
-    return this.list(projectId, query);
+  /**
+   * Шахматка для сайта. Квартиры, скрытые с сайта (и весь скрытый проект),
+   * видят только участники проекта — кабинет вызывает этот же адрес с токеном.
+   */
+  async listPublic(
+    projectId: number,
+    query: FilterApartmentDto,
+    viewerDeveloperId?: number,
+  ) {
+    const p = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { id: true, hiddenFromCatalog: true },
+    });
+    if (!p) throw new NotFoundException('Project not found');
+    const member = viewerDeveloperId
+      ? await this.prisma.projectMember.findFirst({
+          where: { projectId, developerId: viewerDeveloperId },
+          select: { id: true },
+        })
+      : null;
+    if (member) return this.list(projectId, query);
+    if (p.hiddenFromCatalog) throw new NotFoundException('Project not found');
+    return this.list(projectId, query, { publicOnly: true });
   }
 
-  async list(projectId: number, query: FilterApartmentDto) {
+  async list(
+    projectId: number,
+    query: FilterApartmentDto,
+    opts: { publicOnly?: boolean } = {},
+  ) {
     // Брони с истёкшим сроком снимаем до чтения, чтобы шахматка была актуальной
     await expireBookings(this.prisma, projectId);
     const page = query.page ?? 1;
@@ -108,6 +132,7 @@ export class ApartmentsService {
     const skip = (page - 1) * limit;
 
     const where: Prisma.ApartmentUnitWhereInput = { projectId };
+    if (opts.publicOnly) where.hiddenFromCatalog = false;
     if (query.status) where.status = query.status;
     if (query.floor != null) where.floor = query.floor;
 
@@ -586,13 +611,5 @@ export class ApartmentsService {
       contracts,
       bookings,
     };
-  }
-
-  private async ensureProjectExists(projectId: number) {
-    const p = await this.prisma.project.findUnique({
-      where: { id: projectId },
-      select: { id: true },
-    });
-    if (!p) throw new NotFoundException('Project not found');
   }
 }

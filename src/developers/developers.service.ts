@@ -37,12 +37,14 @@ export class DevelopersService {
   /** Public developer directory (only those with at least one project). */
   async getPublicList() {
     const devs = await this.prisma.developer.findMany({
-      where: { projects: { some: {} } },
+      where: { projects: { some: { hiddenFromCatalog: false } } },
       select: {
         id: true,
         name: true,
         logoUrl: true,
-        _count: { select: { projects: true } },
+        _count: {
+          select: { projects: { where: { hiddenFromCatalog: false } } },
+        },
       },
       orderBy: { projects: { _count: 'desc' } },
     });
@@ -69,6 +71,7 @@ export class DevelopersService {
         officeAddress: true,
         createdAt: true,
         projects: {
+          where: { hiddenFromCatalog: false },
           select: {
             id: true,
             name: true,

@@ -201,7 +201,11 @@ export function renderReport(args: {
     out.push('## Записано в базу');
     out.push(
       `Проекты ${applied.projectIds.join(', ')}. Удалено прежних данных Uysot: договоров ${applied.deleted.contracts}, клиентов ${applied.deleted.customers}, платежей ${applied.deleted.payments}, броней ${applied.deleted.bookings}. ` +
-        `Квартир создано ${applied.apartments.created}, обновлено ${applied.apartments.updated}; клиентов ${applied.customers}, договоров ${applied.contracts}, платежей ${applied.payments}, строк графика ${applied.scheduleItems}, броней ${applied.bookings}.`,
+        `Квартир создано ${applied.apartments.created}, обновлено ${applied.apartments.updated}` +
+        (applied.apartments.keptPublic
+          ? `, оставлено как на сайте ${applied.apartments.keptPublic}`
+          : '') +
+        `; клиентов ${applied.customers}, договоров ${applied.contracts}, платежей ${applied.payments}, строк графика ${applied.scheduleItems}, броней ${applied.bookings}.`,
     );
     out.push('');
     out.push(
