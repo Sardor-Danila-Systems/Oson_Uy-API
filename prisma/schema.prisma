@@ -91,6 +91,8 @@ enum CustomerPaymentType {
     INSTALLMENT
     FULL
     OTHER
+    /// Зачисление на баланс клиента (переплата или аванс без договора)
+    BALANCE
 }
 
 /// Способ оплаты — «касса», в которую попадают деньги
@@ -98,6 +100,8 @@ enum PayMethod {
     CASH // Наличные
     P2P // Карта / перевод карта→карта (P2P)
     BANK // Банковский счёт
+    TERMINAL // Терминал (оплата картой через POS)
+    BALANCE // Списание с баланса клиента — не касса, деньги уже были получены раньше
 }
 
 /// Тип покупателя: физическое или юридическое лицо
@@ -571,6 +575,15 @@ model CustomerPayment {
     id          Int                 @id @default(autoincrement())
     customerId  Int                 @map("customer_id")
     contractId  Int?                @map("contract_id")
+    /// Валюта, в которой клиент заплатил
+    currency    Currency            @default(UZS)
+    /// Сумма в валюте платежа (отрицательная — возврат)
+    amount      Decimal             @db.Decimal(18, 2)
+    /// Курс платежа, сумов за 1 USD (если платёж или договор в USD)
+    exchangeRate Decimal?           @map("exchange_rate") @db.Decimal(14, 2)
+    /// Сколько зачтено в договор, в валюте договора
+    contractAmount Decimal          @map("contract_amount") @db.Decimal(18, 2)
+    /// Эквивалент в сумах — для касс и аналитики
     amountUzs   BigInt              @map("amount_uzs")
     paidAt      DateTime            @map("paid_at")
     comment     String?
@@ -580,12 +593,18 @@ model CustomerPayment {
     createdAt   DateTime            @default(now()) @map("created_at")
     updatedAt   DateTime            @updatedAt @map("updated_at")
 
+    /// Для зачисления переплаты на баланс — платёж, из которого она возникла
+    balanceSourceId Int?            @map("balance_source_id")
+
     customer             Customer              @relation(fields: [customerId], references: [id], onDelete: Cascade)
     contract             Contract?             @relation(fields: [contractId], references: [id], onDelete: SetNull)
     paymentScheduleItems PaymentScheduleItem[]
+    balanceSource        CustomerPayment?      @relation("BalanceOverpayment", fields: [balanceSourceId], references: [id], onDelete: Cascade)
+    overpayments         CustomerPayment[]     @relation("BalanceOverpayment")
 
     @@index([customerId])
     @@index([contractId])
+    @@index([balanceSourceId])
     @@map("customer_payments")
 }
 
@@ -678,6 +697,8 @@ model PaymentScheduleItem {
     amount      Decimal   @default(0) @db.Decimal(18, 2)
     /// Эквивалент в сумах по курсу договора
     amountUzs   BigInt    @map("amount_uzs")
+    /// Сколько уже покрыто платежами (FIFO), в валюте договора
+    paidAmount  Decimal   @default(0) @map("paid_amount") @db.Decimal(18, 2)
     isPaid      Boolean   @default(false) @map("is_paid")
     paidAt      DateTime? @map("paid_at")
     sortOrder   Int       @default(0) @map("sort_order")

@@ -6,8 +6,14 @@ import {
 } from '@nestjs/common';
 import { PayMethod, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
+import {
+  financeOf,
+  FINANCE_SELECT,
+  OPEN_STATUSES,
+} from '../contracts/contract-finance';
 
-const METHODS: PayMethod[] = ['CASH', 'P2P', 'BANK'];
+/** Кассы. BALANCE (оплата с баланса клиента) — не касса: деньги учтены при поступлении. */
+const METHODS: PayMethod[] = ['CASH', 'TERMINAL', 'P2P', 'BANK'];
 
 @Injectable()
 export class FinanceService {
@@ -38,7 +44,10 @@ export class FinanceService {
         action,
         summary,
         developerId: developerId ?? null,
-        details: details === undefined ? undefined : (details as Prisma.InputJsonValue),
+        details:
+          details === undefined
+            ? undefined
+            : (details as Prisma.InputJsonValue),
       },
     });
   }
@@ -51,7 +60,7 @@ export class FinanceService {
     const [payments, expenses, transfers] = await Promise.all([
       this.prisma.customerPayment.groupBy({
         by: ['method'],
-        where: { customer: { projectId } },
+        where: { customer: { projectId }, method: { not: 'BALANCE' } },
         _sum: { amountUzs: true },
       }),
       this.prisma.expense.groupBy({
@@ -65,7 +74,10 @@ export class FinanceService {
       }),
     ]);
 
-    const kassa: Record<string, { income: string; expense: string; balance: string }> = {};
+    const kassa: Record<
+      string,
+      { income: string; expense: string; balance: string }
+    > = {};
     const inc = new Map<PayMethod, bigint>();
     const exp = new Map<PayMethod, bigint>();
     for (const p of payments) inc.set(p.method, p._sum.amountUzs ?? 0n);
@@ -124,7 +136,8 @@ export class FinanceService {
     },
   ) {
     await this.assertMember(projectId, developerId);
-    if (!dto.title?.trim()) throw new BadRequestException('Укажите назначение расхода');
+    if (!dto.title?.trim())
+      throw new BadRequestException('Укажите назначение расхода');
     if (!dto.amountUzs || dto.amountUzs <= 0)
       throw new BadRequestException('Сумма должна быть больше нуля');
     const method = METHODS.includes(dto.method as PayMethod)
@@ -156,7 +169,9 @@ export class FinanceService {
 
   async removeExpense(projectId: number, developerId: number, id: number) {
     await this.assertMember(projectId, developerId);
-    const exp = await this.prisma.expense.findFirst({ where: { id, projectId } });
+    const exp = await this.prisma.expense.findFirst({
+      where: { id, projectId },
+    });
     if (!exp) throw new NotFoundException('Расход не найден');
     await this.prisma.expense.delete({ where: { id } });
     await this.log(
@@ -184,7 +199,12 @@ export class FinanceService {
   async transfer(
     projectId: number,
     developerId: number,
-    dto: { fromMethod: string; toMethod: string; amountUzs: number; comment?: string },
+    dto: {
+      fromMethod: string;
+      toMethod: string;
+      amountUzs: number;
+      comment?: string;
+    },
   ) {
     await this.assertMember(projectId, developerId);
     const from = dto.fromMethod as PayMethod;
@@ -221,30 +241,25 @@ export class FinanceService {
     await this.assertMember(projectId, developerId);
     const now = new Date();
     const contracts = await this.prisma.contract.findMany({
-      where: { projectId, status: { in: ['ACTIVE', 'BOOKED'] } },
+      where: { projectId, status: { in: OPEN_STATUSES } },
       select: {
+        ...FINANCE_SELECT,
         id: true,
         number: true,
         totalPriceUzs: true,
         customer: { select: { id: true, name: true, phone: true } },
         apartment: { select: { number: true, sectionKey: true } },
-        payments: { select: { amountUzs: true } },
-        paymentSchedule: {
-          where: { isPaid: false, dueDate: { lt: now } },
-          select: { amountUzs: true, dueDate: true },
-          orderBy: { dueDate: 'asc' },
-        },
       },
     });
 
+    // Просрочка — единым расчётом (с частичными оплатами и недоплатой взноса)
     const buckets = { d30: 0n, d60: 0n, d90: 0n, d90p: 0n };
     const rows = contracts
-      .filter((c) => c.paymentSchedule.length > 0)
-      .map((c) => {
-        const debt = c.paymentSchedule.reduce((s, i) => s + i.amountUzs, 0n);
-        const oldest = c.paymentSchedule[0].dueDate;
-        const days = Math.floor((now.getTime() - oldest.getTime()) / 86400000);
-        const paid = c.payments.reduce((s, p) => s + p.amountUzs, 0n);
+      .map((c) => ({ c, f: financeOf(c, now) }))
+      .filter(({ f }) => f.overdueAmount.gt(0))
+      .map(({ c, f }) => {
+        const debt = f.overdueUzs;
+        const days = f.overdueDays;
         if (days <= 30) buckets.d30 += debt;
         else if (days <= 60) buckets.d60 += debt;
         else if (days <= 90) buckets.d90 += debt;
@@ -256,8 +271,11 @@ export class FinanceService {
           apartment: `${c.apartment.sectionKey ? c.apartment.sectionKey + '-' : ''}${c.apartment.number}`,
           debtUzs: debt.toString(),
           overdueDays: days,
-          paidUzs: paid.toString(),
+          paidUzs: f.paidUzs.toString(),
           totalUzs: c.totalPriceUzs.toString(),
+          currency: c.currency,
+          overdueAmount: f.overdueAmount.toString(),
+          remainingAmount: f.remainingAmount.toString(),
         };
       })
       .sort((a, b) => b.overdueDays - a.overdueDays);
@@ -269,7 +287,12 @@ export class FinanceService {
         d90: buckets.d90.toString(),
         d90p: buckets.d90p.toString(),
       },
-      totalDebt: (buckets.d30 + buckets.d60 + buckets.d90 + buckets.d90p).toString(),
+      totalDebt: (
+        buckets.d30 +
+        buckets.d60 +
+        buckets.d90 +
+        buckets.d90p
+      ).toString(),
       count: rows.length,
       rows,
     };
@@ -285,6 +308,9 @@ export class FinanceService {
       take: 300,
       select: {
         id: true,
+        currency: true,
+        amount: true,
+        exchangeRate: true,
         amountUzs: true,
         paidAt: true,
         method: true,

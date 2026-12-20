@@ -20,7 +20,11 @@ import { ContractsService } from './contracts.service';
 import { CreateContractDto } from './dto/create-contract.dto';
 import { UpdateContractDto } from './dto/update-contract.dto';
 import { FilterContractDto } from './dto/filter-contract.dto';
-import { AddPaymentDto } from './dto/add-payment.dto';
+import {
+  AddPaymentDto,
+  CancelContractDto,
+  UpdatePaymentDto,
+} from './dto/add-payment.dto';
 
 type DevRequest = Request & { developerId?: number };
 
@@ -115,8 +119,7 @@ export class ContractsController {
     @Param('id', ParseIntPipe) id: number,
     @Param('paymentId', ParseIntPipe) paymentId: number,
     @Req() req: DevRequest,
-    @Body()
-    dto: { amountUzs?: number; paidAt?: string; comment?: string | null },
+    @Body() dto: UpdatePaymentDto,
   ) {
     return this.service.updatePayment(
       projectId,
@@ -164,12 +167,7 @@ export class ContractsController {
     @Param('projectId', ParseIntPipe) projectId: number,
     @Param('id', ParseIntPipe) id: number,
     @Req() req: DevRequest,
-    @Body()
-    dto: {
-      refundUzs?: number;
-      method?: 'CASH' | 'P2P' | 'BANK';
-      reason?: string;
-    },
+    @Body() dto: CancelContractDto,
   ) {
     return this.service.cancelWithRefund(projectId, id, req.developerId!, dto);
   }

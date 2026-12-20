@@ -11,11 +11,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import {
-  ApiTags,
-  ApiOperation,
-  ApiBearerAuth,
-} from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { Request } from 'express';
 import { DeveloperAuthGuard } from '../common/guards/developer-auth.guard';
 import { ProjectMemberGuard } from '../common/guards/project-member.guard';
@@ -27,6 +23,7 @@ import { FilterCustomerDto } from './dto/filter-customer.dto';
 import { CreateCustomerPaymentDto } from './dto/create-customer-payment.dto';
 import { UpdateCustomerPaymentDto } from './dto/update-customer-payment.dto';
 import { CreateCustomerDocumentDto } from './dto/create-customer-document.dto';
+import { BalanceTopUpDto } from './dto/balance-top-up.dto';
 
 @ApiTags('customers')
 @ApiBearerAuth()
@@ -95,6 +92,36 @@ export class CustomersController {
     return this.customersService.regenerateAccessCode(
       projectId,
       customerId,
+      request.developerId!,
+    );
+  }
+
+  @Get(':customerId/balance')
+  @ApiOperation({ summary: 'Баланс клиента (UZS, USD) и история движений' })
+  getBalance(
+    @Param('projectId', ParseIntPipe) projectId: number,
+    @Param('customerId', ParseIntPipe) customerId: number,
+    @Req() request: Request & { developerId?: number },
+  ) {
+    return this.customersService.getBalance(
+      projectId,
+      customerId,
+      request.developerId!,
+    );
+  }
+
+  @Post(':customerId/balance')
+  @ApiOperation({ summary: 'Принять аванс на баланс клиента' })
+  topUpBalance(
+    @Param('projectId', ParseIntPipe) projectId: number,
+    @Param('customerId', ParseIntPipe) customerId: number,
+    @Body() dto: BalanceTopUpDto,
+    @Req() request: Request & { developerId?: number },
+  ) {
+    return this.customersService.topUpBalance(
+      projectId,
+      customerId,
+      dto,
       request.developerId!,
     );
   }

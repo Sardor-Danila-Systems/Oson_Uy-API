@@ -68,3 +68,38 @@ export function splitEven(
   parts[n - 1] = parts[n - 1].add(rest);
   return parts;
 }
+
+/** Знаков после запятой: сумы целые, доллары до центов. */
+export function currencyPlaces(currency: Currency): number {
+  return currency === 'UZS' ? 0 : 2;
+}
+
+/** Округление до знаков валюты (половина — вверх). */
+export function roundTo(
+  value: Prisma.Decimal,
+  currency: Currency,
+): Prisma.Decimal {
+  return value.toDecimalPlaces(
+    currencyPlaces(currency),
+    Prisma.Decimal.ROUND_HALF_UP,
+  );
+}
+
+/**
+ * Перевод суммы между UZS и USD по курсу (сумов за 1 USD),
+ * с округлением до знаков целевой валюты.
+ */
+export function convert(
+  amount: DecimalInput,
+  from: Currency,
+  to: Currency,
+  rate?: DecimalInput | null,
+): Prisma.Decimal {
+  const a = dec(amount);
+  if (from === to) return roundTo(a, to);
+  if (rate === null || rate === undefined || dec(rate).lte(0)) {
+    throw new Error('Exchange rate is required to convert UZS ↔ USD');
+  }
+  const r = dec(rate);
+  return roundTo(from === 'USD' ? a.mul(r) : a.div(r), to);
+}
