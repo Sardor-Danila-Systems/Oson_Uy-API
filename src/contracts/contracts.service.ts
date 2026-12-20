@@ -220,11 +220,16 @@ export class ContractsService {
             OR: [
               { number: { contains: search, mode: 'insensitive' } },
               { customer: { name: { contains: search, mode: 'insensitive' } } },
-              {
-                customer: {
-                  phone: { contains: search.replace(/\D/g, '') },
-                },
-              },
+              // Без цифр в запросе условие по телефону совпало бы со всеми
+              ...(search.replace(/\D/g, '').length >= 3
+                ? [
+                    {
+                      customer: {
+                        phone: { contains: search.replace(/\D/g, '') },
+                      },
+                    },
+                  ]
+                : []),
               {
                 apartment: {
                   number: { contains: search, mode: 'insensitive' },
