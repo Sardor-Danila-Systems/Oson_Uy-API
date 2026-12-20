@@ -1,4 +1,5 @@
 import { NestFactory } from '@nestjs/core';
+import { Prisma } from '@prisma/client';
 import { ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
@@ -10,6 +11,12 @@ import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 (BigInt.prototype as unknown as { toJSON: () => number }).toJSON = function () {
   return Number(this as unknown as bigint);
 };
+// Decimal-суммы в валюте договора (totalAmount, exchangeRate, …) — тоже числами,
+// чтобы кабинет получал одинаковый тип для UZS и USD.
+(Prisma.Decimal.prototype as unknown as { toJSON: () => number }).toJSON =
+  function () {
+    return Number((this as Prisma.Decimal).toString());
+  };
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);

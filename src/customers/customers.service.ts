@@ -16,6 +16,59 @@ import { FilterCustomerDto } from './dto/filter-customer.dto';
 import { CreateCustomerPaymentDto } from './dto/create-customer-payment.dto';
 import { UpdateCustomerPaymentDto } from './dto/update-customer-payment.dto';
 import { CreateCustomerDocumentDto } from './dto/create-customer-document.dto';
+import { CustomerProfileDto } from './dto/customer-profile.dto';
+
+/** Пустая строка → null, чтобы поля очищались, а не хранили пробелы. */
+const text = (v: string | null | undefined) =>
+  v === undefined ? undefined : v === null ? null : v.trim() || null;
+const day = (v: string | null | undefined) =>
+  v === undefined ? undefined : v === null || v === '' ? null : new Date(v);
+
+/**
+ * Поля карточки покупателя из DTO → данные Prisma. Ключи, которых нет в DTO,
+ * не попадают в результат, поэтому подходит и для создания, и для частичного обновления.
+ */
+export function customerProfileData(
+  dto: CustomerProfileDto,
+): Prisma.CustomerUncheckedUpdateInput {
+  const data: Prisma.CustomerUncheckedUpdateInput = {};
+  if (dto.type !== undefined) data.type = dto.type;
+  if (dto.extraPhones !== undefined) {
+    data.extraPhones = Array.from(
+      new Set(dto.extraPhones.map(normalizePhone).filter((p) => p.length >= 5)),
+    );
+  }
+  const textKeys = [
+    'passportSeries',
+    'passportNumber',
+    'passportIssuedBy',
+    'pinfl',
+    'address',
+    'city',
+    'region',
+    'email',
+    'inn',
+    'directorName',
+    'bankName',
+    'bankMfo',
+    'bankAccount',
+  ] as const;
+  for (const k of textKeys) {
+    const v = text(dto[k]);
+    if (v !== undefined)
+      data[k] = k === 'passportSeries' && v ? v.toUpperCase() : v;
+  }
+  const dateKeys = [
+    'passportIssuedAt',
+    'passportExpiresAt',
+    'birthDate',
+  ] as const;
+  for (const k of dateKeys) {
+    const v = day(dto[k]);
+    if (v !== undefined) data[k] = v;
+  }
+  return data;
+}
 
 @Injectable()
 export class CustomersService {
@@ -36,6 +89,21 @@ export class CustomersService {
     throw new BadRequestException('Could not allocate access code');
   }
 
+  /** Поиск по цифрам: телефоны (включая дополнительные), ПИНФЛ, паспорт, ИНН. */
+  private digitSearch(search: string): Prisma.CustomerWhereInput[] {
+    const digits = search.replace(/\D/g, '');
+    if (digits.length < 3) return [];
+    const fullPhones = [digits];
+    if (digits.length === 9) fullPhones.push(`998${digits}`);
+    return [
+      { phone: { contains: digits } },
+      { extraPhones: { hasSome: fullPhones } },
+      { pinfl: { contains: digits } },
+      { passportNumber: { contains: digits } },
+      { inn: { contains: digits } },
+    ];
+  }
+
   async list(projectId: number, developerId: number, query: FilterCustomerDto) {
     await this.apartmentsService.assertProjectMember(projectId, developerId);
     const page = query.page ?? 1;
@@ -49,7 +117,7 @@ export class CustomersService {
         ? {
             OR: [
               { name: { contains: search, mode: 'insensitive' } },
-              { phone: { contains: search.replace(/\D/g, '') } },
+              ...this.digitSearch(search),
             ],
           }
         : {}),
@@ -141,11 +209,7 @@ export class CustomersService {
     return { items: enriched, total, page, limit };
   }
 
-  async create(
-    projectId: number,
-    dto: CreateCustomerDto,
-    developerId: number,
-  ) {
+  async create(projectId: number, dto: CreateCustomerDto, developerId: number) {
     await this.apartmentsService.assertProjectMember(projectId, developerId);
     const phone = normalizePhone(dto.phone);
     if (!phone) throw new BadRequestException('Invalid phone');
@@ -172,14 +236,7 @@ export class CustomersService {
         totalPriceUzs: dto.totalPriceUzs ?? null,
         monthlyDueUzs: dto.monthlyDueUzs ?? null,
         notes: dto.notes?.trim() || null,
-        passportSeries: dto.passportSeries?.trim() || null,
-        passportNumber: dto.passportNumber?.trim() || null,
-        passportIssuedBy: dto.passportIssuedBy?.trim() || null,
-        pinfl: dto.pinfl?.trim() || null,
-        address: dto.address?.trim() || null,
-        city: dto.city?.trim() || null,
-        region: dto.region?.trim() || null,
-        email: dto.email?.trim() || null,
+        ...(customerProfileData(dto) as Prisma.CustomerUncheckedCreateInput),
       },
       include: { apartment: true },
     });
@@ -241,6 +298,7 @@ export class CustomersService {
         ...(dto.monthlyDueUzs !== undefined
           ? { monthlyDueUzs: dto.monthlyDueUzs }
           : {}),
+        ...customerProfileData(dto),
       },
       include: { apartment: true, payments: true, documents: true },
     });
@@ -371,7 +429,9 @@ export class CustomersService {
     const customer = await this.prisma.customer.findUnique({
       where: { id: customerId },
       include: {
-        project: { include: { developer: { select: { id: true, name: true } } } },
+        project: {
+          include: { developer: { select: { id: true, name: true } } },
+        },
         apartment: { include: APARTMENT_UNIT_LAYOUT_INCLUDE },
         payments: { orderBy: { paidAt: 'desc' } },
         documents: { orderBy: { createdAt: 'desc' } },
@@ -387,10 +447,7 @@ export class CustomersService {
     const total = Number(
       customer.totalPriceUzs ?? customer.apartment?.priceUzs ?? 0,
     );
-    const paid = customer.payments.reduce(
-      (s, p) => s + Number(p.amountUzs),
-      0,
-    );
+    const paid = customer.payments.reduce((s, p) => s + Number(p.amountUzs), 0);
     const remaining = Math.max(0, total - paid);
 
     return {
@@ -429,5 +486,4 @@ export class CustomersService {
       },
     };
   }
-
 }

@@ -4,8 +4,15 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { ApartmentStatus, ContractStatus, Prisma } from '@prisma/client';
+import {
+  ApartmentStatus,
+  ContractStatus,
+  Currency,
+  Prisma,
+} from '@prisma/client';
 import { PrismaService } from '../prisma.service';
+import { CrmSettingsService } from '../crm-settings/crm-settings.service';
+import { dec, round2, splitEven, toUzs } from '../common/money';
 import { CreateContractDto } from './dto/create-contract.dto';
 import { UpdateContractDto } from './dto/update-contract.dto';
 import { FilterContractDto } from './dto/filter-contract.dto';
@@ -38,12 +45,20 @@ const CONTRACT_INCLUDE = {
       passportNumber: true,
       passportIssuedBy: true,
       passportIssuedAt: true,
+      passportExpiresAt: true,
       pinfl: true,
       birthDate: true,
       address: true,
       city: true,
       region: true,
       email: true,
+      type: true,
+      extraPhones: true,
+      inn: true,
+      directorName: true,
+      bankName: true,
+      bankMfo: true,
+      bankAccount: true,
     },
   },
   manager: { select: { id: true, name: true, phone: true } },
@@ -66,6 +81,7 @@ const CONTRACT_INCLUDE = {
     select: {
       id: true,
       dueDate: true,
+      amount: true,
       amountUzs: true,
       isPaid: true,
       paidAt: true,
@@ -76,7 +92,10 @@ const CONTRACT_INCLUDE = {
 
 @Injectable()
 export class ContractsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly crmSettings: CrmSettingsService,
+  ) {}
 
   // ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -117,21 +136,6 @@ export class ContractsService {
     }
   }
 
-  private async generateContractNumber(projectId: number): Promise<string> {
-    const project = await this.prisma.project.findUnique({
-      where: { id: projectId },
-      select: { name: true },
-    });
-    // Take first 3 chars of project name as prefix, e.g. "Avenue Plaza" → "AVE"
-    const prefix = (project?.name ?? 'CON')
-      .replace(/[^A-Za-zА-Яа-я]/g, '')
-      .slice(0, 3)
-      .toUpperCase();
-
-    const count = await this.prisma.contract.count({ where: { projectId } });
-    return `${prefix}-${count + 1}`;
-  }
-
   /** Clamp a day-of-month to a valid value for the given year/month. */
   private dueDateFor(
     contractDate: Date,
@@ -144,24 +148,29 @@ export class ContractsService {
     return new Date(year, month, Math.min(paymentDay, daysInMonth));
   }
 
+  /**
+   * График рассрочки после первоначального взноса — в валюте договора.
+   * Для UZS части целые (сумы), для USD — до центов; остаток уходит в последний месяц.
+   */
   private generateSchedule(
     contractId: number,
-    totalPriceUzs: bigint,
-    firstPaymentUzs: bigint,
+    total: Prisma.Decimal,
+    firstPayment: Prisma.Decimal,
     termMonths: number,
     contractDate: Date,
     paymentDay: number,
+    currency: Currency,
+    rate: Prisma.Decimal | null,
   ) {
-    const remaining = totalPriceUzs - firstPaymentUzs;
-    if (remaining <= 0n || termMonths <= 1) return [];
+    const remaining = total.sub(firstPayment);
+    if (remaining.lte(0) || termMonths <= 1) return [];
 
-    const monthly = remaining / BigInt(termMonths);
-    const lastExtra = remaining - monthly * BigInt(termMonths);
-
-    return Array.from({ length: termMonths }, (_, i) => ({
+    const parts = splitEven(remaining, termMonths, currency === 'UZS' ? 0 : 2);
+    return parts.map((amount, i) => ({
       contractId,
       dueDate: this.dueDateFor(contractDate, i + 1, paymentDay),
-      amountUzs: i === termMonths - 1 ? monthly + lastExtra : monthly,
+      amount,
+      amountUzs: toUzs(amount, currency, rate),
       sortOrder: i + 1,
     }));
   }
@@ -191,7 +200,11 @@ export class ContractsService {
                   phone: { contains: search.replace(/\D/g, '') },
                 },
               },
-              { apartment: { number: { contains: search, mode: 'insensitive' } } },
+              {
+                apartment: {
+                  number: { contains: search, mode: 'insensitive' },
+                },
+              },
             ],
           }
         : {}),
@@ -262,11 +275,42 @@ export class ContractsService {
     });
     if (!customer) throw new NotFoundException('Customer not found');
 
-    const number = await this.generateContractNumber(projectId);
-    const contractDate = dto.contractDate ? new Date(dto.contractDate) : new Date();
+    const settings = await this.crmSettings.get(projectId);
+    const currency: Currency = dto.currency ?? settings.defaultCurrency;
+    const rate =
+      currency === 'USD'
+        ? dto.exchangeRate !== undefined
+          ? dec(dto.exchangeRate)
+          : settings.usdRate
+        : null;
+    if (currency === 'USD' && (!rate || rate.lte(0))) {
+      throw new BadRequestException(
+        'Для договора в USD укажите курс (сумов за 1 USD)',
+      );
+    }
+    const places = currency === 'UZS' ? 0 : 2;
+    const money = (v: number | undefined) =>
+      v === undefined
+        ? undefined
+        : dec(v).toDecimalPlaces(places, Prisma.Decimal.ROUND_HALF_UP);
+
+    // Суммы в валюте договора; старые поля *Uzs принимаются только для договоров в сумах
+    const total =
+      money(dto.totalAmount) ??
+      (currency === 'UZS' ? money(dto.totalPriceUzs) : undefined);
+    if (total === undefined) {
+      throw new BadRequestException('Укажите сумму договора (totalAmount)');
+    }
+    let firstPayment =
+      money(dto.firstPaymentAmount) ??
+      (currency === 'UZS' ? money(dto.firstPaymentUzs) : undefined) ??
+      dec(0);
+
+    const contractDate = dto.contractDate
+      ? new Date(dto.contractDate)
+      : new Date();
     // Day of month for installments — defaults to the contract date's day
     const paymentDay = dto.paymentDay ?? contractDate.getDate();
-    const totalPriceUzs = BigInt(Math.round(dto.totalPriceUzs));
     const discountPercent = dto.discountPercent ?? 0;
     const termMonths = dto.termMonths;
 
@@ -274,15 +318,21 @@ export class ContractsService {
     // sum is paid up-front. Otherwise the first payment is the down payment.
     const isFullUpfront =
       dto.paymentMethod === 'FULL' || dto.paymentMethod === 'CASH';
-    let firstPaymentUzs = BigInt(Math.round(dto.firstPaymentUzs));
-    if (isFullUpfront && firstPaymentUzs <= 0n) {
-      firstPaymentUzs = totalPriceUzs;
-    }
-    if (firstPaymentUzs > totalPriceUzs) firstPaymentUzs = totalPriceUzs;
+    if (isFullUpfront && firstPayment.lte(0)) firstPayment = total;
+    if (firstPayment.gt(total)) firstPayment = total;
 
     // The contract is fully covered by the up-front payment
-    const fullyPaidUpfront =
-      totalPriceUzs > 0n && firstPaymentUzs >= totalPriceUzs;
+    const fullyPaidUpfront = total.gt(0) && firstPayment.gte(total);
+
+    const monthlyAmount =
+      termMonths > 1
+        ? total
+            .sub(firstPayment)
+            .div(termMonths)
+            .toDecimalPlaces(places, Prisma.Decimal.ROUND_DOWN)
+        : null;
+    const totalPriceUzs = toUzs(total, currency, rate);
+    const firstPaymentUzs = toUzs(firstPayment, currency, rate);
 
     // Determine apartment status from payment method
     const aptStatus: ApartmentStatus = fullyPaidUpfront
@@ -294,6 +344,10 @@ export class ContractsService {
           : ApartmentStatus.SOLD;
 
     const [contract] = await this.prisma.$transaction(async (tx) => {
+      const number = dto.number?.trim()
+        ? await this.crmSettings.reserveManualNumber(tx, projectId, dto.number)
+        : await this.crmSettings.allocateContractNumber(tx, projectId);
+
       const created = await tx.contract.create({
         data: {
           projectId,
@@ -304,14 +358,25 @@ export class ContractsService {
           number,
           status: fullyPaidUpfront ? 'COMPLETED' : 'ACTIVE',
           paymentMethod: dto.paymentMethod,
+          currency,
+          exchangeRate: rate,
+          totalAmount: total,
+          firstPaymentAmount: firstPayment,
+          monthlyAmount,
+          discountAmount: round2(dec(dto.discountAmount ?? 0)),
+          pricePerM2:
+            dto.pricePerM2 !== undefined ? round2(dec(dto.pricePerM2)) : null,
+          penaltyRatePerDay: dto.penaltyRatePerDay ?? null,
+          penaltyGraceDays: dto.penaltyGraceDays ?? null,
+          penaltyMaxPercent: dto.penaltyMaxPercent ?? null,
           totalPriceUzs,
           discountPercent,
           firstPaymentUzs,
           termMonths,
           paymentDay,
           monthlyAmountUzs:
-            termMonths > 1
-              ? (totalPriceUzs - firstPaymentUzs) / BigInt(termMonths)
+            monthlyAmount !== null
+              ? toUzs(monthlyAmount, currency, rate)
               : null,
           contractDate,
           notes: dto.notes,
@@ -337,11 +402,13 @@ export class ContractsService {
       // Generate payment schedule (installments after the first payment)
       const scheduleItems = this.generateSchedule(
         created.id,
-        totalPriceUzs,
-        firstPaymentUzs,
+        total,
+        firstPayment,
         termMonths,
         contractDate,
         paymentDay,
+        currency,
+        rate,
       );
       if (scheduleItems.length > 0) {
         await tx.paymentScheduleItem.createMany({ data: scheduleItems });
@@ -361,7 +428,7 @@ export class ContractsService {
       'CONTRACT',
       contract.id,
       'CREATED',
-      `Создан договор №${contract.number} на ${totalPriceUzs.toLocaleString('ru-RU')} сум`,
+      `Создан договор №${contract.number} на ${total.toNumber().toLocaleString('ru-RU')} ${currency === 'USD' ? 'USD' : 'сум'}`,
       developerId,
     );
 
@@ -381,22 +448,108 @@ export class ContractsService {
     });
     if (!existing) throw new NotFoundException('Contract not found');
 
+    if (dto.currency !== undefined && dto.currency !== existing.currency) {
+      throw new BadRequestException(
+        'Валюту договора изменить нельзя: отмените договор и оформите новый',
+      );
+    }
+    const currency = existing.currency;
+    const places = currency === 'UZS' ? 0 : 2;
+    const money = (v: number) =>
+      dec(v).toDecimalPlaces(places, Prisma.Decimal.ROUND_HALF_UP);
+
+    let rate = existing.exchangeRate;
+    if (dto.exchangeRate !== undefined && currency === 'USD') {
+      rate = dec(dto.exchangeRate);
+    }
+    const rateChanged =
+      currency === 'USD' &&
+      rate !== null &&
+      !rate.equals(existing.exchangeRate ?? 0);
+
+    // Новые суммы в валюте договора (старые поля *Uzs — только для договоров в сумах)
+    const newTotal =
+      dto.totalAmount !== undefined
+        ? money(dto.totalAmount)
+        : dto.totalPriceUzs !== undefined && currency === 'UZS'
+          ? money(dto.totalPriceUzs)
+          : undefined;
+    const newFirst =
+      dto.firstPaymentAmount !== undefined
+        ? money(dto.firstPaymentAmount)
+        : dto.firstPaymentUzs !== undefined && currency === 'UZS'
+          ? money(dto.firstPaymentUzs)
+          : undefined;
+
+    const total = newTotal ?? existing.totalAmount;
+    const first = newFirst ?? existing.firstPaymentAmount;
+
     // If status changes to CANCELED — free the apartment
     const data: Prisma.ContractUpdateInput = {};
     if (dto.status) data.status = dto.status;
     if (dto.notes !== undefined) data.notes = dto.notes;
-    if (dto.totalPriceUzs !== undefined)
-      data.totalPriceUzs = BigInt(Math.round(dto.totalPriceUzs));
-    if (dto.firstPaymentUzs !== undefined)
-      data.firstPaymentUzs = BigInt(Math.round(dto.firstPaymentUzs));
+    if (newTotal !== undefined || rateChanged) {
+      data.totalAmount = total;
+      data.totalPriceUzs = toUzs(total, currency, rate);
+    }
+    if (newFirst !== undefined || rateChanged) {
+      data.firstPaymentAmount = first;
+      data.firstPaymentUzs = toUzs(first, currency, rate);
+    }
+    if (rateChanged) {
+      data.exchangeRate = rate;
+      if (existing.monthlyAmount !== null) {
+        data.monthlyAmountUzs = toUzs(existing.monthlyAmount, currency, rate);
+      }
+    }
     if (dto.discountPercent !== undefined)
       data.discountPercent = dto.discountPercent;
+    if (dto.discountAmount !== undefined)
+      data.discountAmount = round2(dec(dto.discountAmount));
+    if (dto.pricePerM2 !== undefined)
+      data.pricePerM2 = round2(dec(dto.pricePerM2));
+    if (dto.penaltyRatePerDay !== undefined)
+      data.penaltyRatePerDay = dto.penaltyRatePerDay;
+    if (dto.penaltyGraceDays !== undefined)
+      data.penaltyGraceDays = dto.penaltyGraceDays;
+    if (dto.penaltyMaxPercent !== undefined)
+      data.penaltyMaxPercent = dto.penaltyMaxPercent;
     if (dto.termMonths !== undefined) data.termMonths = dto.termMonths;
     if (dto.paymentMethod !== undefined) data.paymentMethod = dto.paymentMethod;
     if (dto.paymentDay !== undefined) data.paymentDay = dto.paymentDay;
 
+    // Взнос записан платежом в сумах — держим его равным взносу договора (и при смене курса)
+    const newFirstUzs =
+      newFirst !== undefined || rateChanged
+        ? toUzs(first, currency, rate)
+        : undefined;
+
+    let newNumber: string | undefined;
     await this.prisma.$transaction(async (tx) => {
+      if (dto.number !== undefined && dto.number.trim() !== existing.number) {
+        newNumber = await this.crmSettings.reserveManualNumber(
+          tx,
+          projectId,
+          dto.number,
+          contractId,
+        );
+        data.number = newNumber;
+      }
       await tx.contract.update({ where: { id: contractId }, data });
+
+      // Новый курс — пересчитываем эквивалент в сумах у строк графика
+      if (rateChanged && rate) {
+        const items = await tx.paymentScheduleItem.findMany({
+          where: { contractId },
+          select: { id: true, amount: true },
+        });
+        for (const item of items) {
+          await tx.paymentScheduleItem.update({
+            where: { id: item.id },
+            data: { amountUzs: toUzs(item.amount, currency, rate) },
+          });
+        }
+      }
 
       // Shift the due day of all UNPAID installments to the new payment day,
       // keeping each item's month/year (paid items stay as history).
@@ -422,8 +575,8 @@ export class ContractsService {
 
       // Keep the recorded first-payment in sync when it is edited, so the
       // contract balance / analytics stay correct.
-      if (dto.firstPaymentUzs !== undefined) {
-        const newFirst = BigInt(Math.round(dto.firstPaymentUzs));
+      if (newFirstUzs !== undefined) {
+        const newFirst = newFirstUzs;
         const deposit = await tx.customerPayment.findFirst({
           where: {
             contractId,
@@ -464,18 +617,36 @@ export class ContractsService {
 
     // Пишем в журнал, что именно изменили
     const changes: string[] = [];
-    if (dto.totalPriceUzs !== undefined && BigInt(Math.round(dto.totalPriceUzs)) !== existing.totalPriceUzs)
-      changes.push(`сумма: ${existing.totalPriceUzs.toLocaleString('ru-RU')} → ${Math.round(dto.totalPriceUzs).toLocaleString('ru-RU')}`);
-    if (dto.firstPaymentUzs !== undefined && BigInt(Math.round(dto.firstPaymentUzs)) !== existing.firstPaymentUzs)
-      changes.push(`взнос: ${existing.firstPaymentUzs.toLocaleString('ru-RU')} → ${Math.round(dto.firstPaymentUzs).toLocaleString('ru-RU')}`);
+    const fmt = (v: Prisma.Decimal) => v.toNumber().toLocaleString('ru-RU');
+    if (newTotal !== undefined && !newTotal.equals(existing.totalAmount))
+      changes.push(
+        `сумма: ${fmt(existing.totalAmount)} → ${fmt(newTotal)} ${currency}`,
+      );
+    if (newFirst !== undefined && !newFirst.equals(existing.firstPaymentAmount))
+      changes.push(
+        `взнос: ${fmt(existing.firstPaymentAmount)} → ${fmt(newFirst)} ${currency}`,
+      );
+    if (rateChanged)
+      changes.push(
+        `курс: ${existing.exchangeRate ? fmt(existing.exchangeRate) : '—'} → ${rate ? fmt(rate) : '—'}`,
+      );
+    if (newNumber !== undefined)
+      changes.push(`номер: ${existing.number} → ${newNumber}`);
     if (dto.termMonths !== undefined && dto.termMonths !== existing.termMonths)
       changes.push(`срок: ${existing.termMonths} → ${dto.termMonths} мес.`);
-    if (dto.paymentMethod !== undefined && dto.paymentMethod !== existing.paymentMethod)
-      changes.push(`способ оплаты: ${existing.paymentMethod} → ${dto.paymentMethod}`);
+    if (
+      dto.paymentMethod !== undefined &&
+      dto.paymentMethod !== existing.paymentMethod
+    )
+      changes.push(
+        `способ оплаты: ${existing.paymentMethod} → ${dto.paymentMethod}`,
+      );
     if (dto.status !== undefined && dto.status !== existing.status)
       changes.push(`статус: ${existing.status} → ${dto.status}`);
     if (dto.paymentDay !== undefined && dto.paymentDay !== existing.paymentDay)
-      changes.push(`день платежа: ${existing.paymentDay ?? '—'} → ${dto.paymentDay}`);
+      changes.push(
+        `день платежа: ${existing.paymentDay ?? '—'} → ${dto.paymentDay}`,
+      );
     if (changes.length) {
       await this.audit(
         projectId,
@@ -608,7 +779,10 @@ export class ContractsService {
       },
     });
 
-    if (dto.amountUzs != null && BigInt(Math.round(dto.amountUzs)) !== payment.amountUzs) {
+    if (
+      dto.amountUzs != null &&
+      BigInt(Math.round(dto.amountUzs)) !== payment.amountUzs
+    ) {
       await this.audit(
         projectId,
         'PAYMENT',
@@ -616,7 +790,10 @@ export class ContractsService {
         'UPDATED',
         `Платёж изменён: ${payment.amountUzs.toLocaleString('ru-RU')} → ${Math.round(dto.amountUzs).toLocaleString('ru-RU')} сум`,
         developerId,
-        { before: payment.amountUzs.toString(), after: Math.round(dto.amountUzs) },
+        {
+          before: payment.amountUzs.toString(),
+          after: Math.round(dto.amountUzs),
+        },
       );
     } else {
       await this.audit(

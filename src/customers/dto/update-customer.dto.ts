@@ -1,8 +1,9 @@
 import { ApiProperty } from '@nestjs/swagger';
+import { CustomerProfileDto } from './customer-profile.dto';
 import { Type } from 'class-transformer';
 import { IsInt, IsOptional, IsString, Min, MinLength } from 'class-validator';
 
-export class UpdateCustomerDto {
+export class UpdateCustomerDto extends CustomerProfileDto {
   @ApiProperty({ required: false })
   @IsOptional()
   @IsString()
