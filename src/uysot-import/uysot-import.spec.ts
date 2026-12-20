@@ -20,7 +20,7 @@ import {
   paymentCurrency,
   PlanInput,
 } from './plan';
-import { parseSchedules } from './load';
+import { matchApiSchedules, parseScheduleFile, parseSchedules } from './load';
 import { toSheet } from './xlsx';
 
 describe('uysot parse helpers', () => {
@@ -475,5 +475,89 @@ describe('buildPlan', () => {
     const plan = buildPlan(i);
     expect(plan.contracts.find((c) => c.uid === '101').hasSchedule).toBe(false);
     expect(plan.warnings.join('\n')).toMatch(/Нет графика платежей у 1/);
+  });
+});
+
+describe('uysot schedules from the browser script', () => {
+  const c = (
+    uid: string,
+    date: string,
+    status: UContract['status'],
+    agreedAmount = 600_000_000,
+  ): UContract =>
+    ({
+      uid,
+      number: 'AVE-13',
+      date: parseDateTime(date),
+      complex: 'Avenue Plaza',
+      block: '4-Blok',
+      apartmentNumber: '13',
+      status,
+      agreedAmount,
+    }) as UContract;
+  const item = (over: Record<string, unknown> = {}) => ({
+    id: 247071,
+    number: 'AVE-13',
+    created: '16.12.2026 15:55',
+    complex: 'Avenue Plaza',
+    block: '4-Blok',
+    flat: '13',
+    amount: 600_000_000,
+    status: 'ACTIVE',
+    rows: [
+      ['2026-12-16', 100_000_000, 'initial'],
+      ['2027-01-15', 500_000_000, 'monthly'],
+    ],
+    ...over,
+  });
+
+  it('reads the browser file format', () => {
+    const f = parseScheduleFile(
+      JSON.stringify({
+        source: 'uysot-api',
+        items: [item()],
+        failed: ['MP-1'],
+      }),
+    );
+    expect(f.byUid.size).toBe(0);
+    expect(f.api).toHaveLength(1);
+    expect(f.failed).toEqual(['MP-1']);
+  });
+
+  it('matches schedules to contracts by date, complex, block and flat', () => {
+    const contracts = [
+      c('261930292', '16.12.2026 15:55', 'Активный'),
+      // тот же номер квартиры раньше, отменён
+      c('251930203', '05.08.2025 14:54', 'Отменено'),
+    ];
+    const { schedules, issues } = matchApiSchedules(
+      [
+        item(),
+        item({ id: 1, created: '01.01.2026 10:00', number: 'AVE-99' }),
+      ] as never,
+      contracts,
+    );
+    expect([...schedules.keys()]).toEqual(['261930292']);
+    expect(schedules.get('261930292')?.[0]).toEqual({
+      dueDate: new Date('2026-12-16T00:00:00Z'),
+      amount: 100_000_000,
+      kind: 'initial',
+    });
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toContain('AVE-99');
+  });
+
+  it('prefers the open contract, then the same amount, when several match', () => {
+    const contracts = [
+      c('1', '16.12.2026 15:55', 'Отменено'),
+      c('2', '16.12.2026 15:55', 'Активный', 700_000_000),
+      c('3', '16.12.2026 15:55', 'Активный'),
+    ];
+    const { schedules, issues } = matchApiSchedules(
+      [item()] as never,
+      contracts,
+    );
+    expect([...schedules.keys()]).toEqual(['3']);
+    expect(issues).toEqual([]);
   });
 });

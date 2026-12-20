@@ -4,8 +4,10 @@
  * Положите в одну папку выгрузки Uysot (имена файлов не важны, тип узнаётся
  * по колонкам): «Список квартир», «Клиенты», «Договоры» (таблица),
  * «Платежи договора», «Платежи», «Бронирования», по желанию «Задолженность»
- * и файл графиков платежей .json. Выгрузки содержат паспортные данные —
- * не кладите их в репозиторий.
+ * и файл графиков платежей .json. Графиков в Excel-выгрузках Uysot нет: их
+ * скачивает scripts/uysot-schedules.browser.js (запустить в консоли браузера
+ * на app.uysot.uz). Выгрузки содержат паспортные данные — не кладите их
+ * в репозиторий.
  *
  *   npm run import:uysot -- --dir ./uysot-export \
  *     --project "Avenue Plaza=12" --project "Marg'ilon Plaza=13"      # отчёт, база не меняется
@@ -115,6 +117,7 @@ async function main() {
       managers,
       blockAliases,
     });
+    plan.warnings.unshift(...ex.scheduleIssues);
     const rec = reconcilePlan(ex, plan, asOf);
 
     const noSchedule = plan.contracts.filter(
