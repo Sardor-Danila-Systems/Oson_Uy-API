@@ -24,6 +24,7 @@ import { FinanceModule } from './finance/finance.module';
 import { MembersModule } from './members/members.module';
 import { CrmSettingsModule } from './crm-settings/crm-settings.module';
 import { CrmModule } from './crm/crm.module';
+import { BookingsModule } from './bookings/bookings.module';
 import { DeveloperAuthGuard } from './common/guards/developer-auth.guard';
 import { ProjectMemberGuard } from './common/guards/project-member.guard';
 
@@ -58,6 +59,7 @@ import { ProjectMemberGuard } from './common/guards/project-member.guard';
     MembersModule,
     CrmSettingsModule,
     CrmModule,
+    BookingsModule,
   ],
   providers: [
     PrismaService,

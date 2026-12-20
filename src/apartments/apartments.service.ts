@@ -6,6 +6,10 @@ import {
 } from '@nestjs/common';
 import { Prisma, ApartmentStatus, RenovationState } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
+import {
+  expireBookings,
+  releaseBookingsOnManualStatus,
+} from '../bookings/booking-expiry';
 import { CreateApartmentDto } from './dto/create-apartment.dto';
 import { UpdateApartmentDto } from './dto/update-apartment.dto';
 import { FilterApartmentDto } from './dto/filter-apartment.dto';
@@ -97,6 +101,8 @@ export class ApartmentsService {
   }
 
   async list(projectId: number, query: FilterApartmentDto) {
+    // Брони с истёкшим сроком снимаем до чтения, чтобы шахматка была актуальной
+    await expireBookings(this.prisma, projectId);
     const page = query.page ?? 1;
     const limit = Math.min(query.limit ?? 200, 500);
     const skip = (page - 1) * limit;
@@ -361,6 +367,14 @@ export class ApartmentsService {
         },
         include: APARTMENT_UNIT_LAYOUT_INCLUDE,
       });
+      if (dto.status != null && dto.status !== ApartmentStatus.RESERVED) {
+        await releaseBookingsOnManualStatus(
+          this.prisma,
+          projectId,
+          [apartmentId],
+          developerId,
+        );
+      }
       return this.serializeUnit(updated);
     } catch (e) {
       if (
@@ -443,6 +457,14 @@ export class ApartmentsService {
         });
       }),
     );
+    if (dto.status != null && dto.status !== ApartmentStatus.RESERVED) {
+      await releaseBookingsOnManualStatus(
+        this.prisma,
+        projectId,
+        apts.map((a) => a.id),
+        developerId,
+      );
+    }
 
     return { updated: apts.length };
   }
@@ -488,10 +510,28 @@ export class ApartmentsService {
     developerId: number,
   ) {
     await this.assertProjectMember(projectId, developerId);
+    await expireBookings(this.prisma, projectId);
     const apt = await this.prisma.apartmentUnit.findFirst({
       where: { id: apartmentId, projectId },
       include: {
         ...APARTMENT_UNIT_LAYOUT_INCLUDE,
+        bookings: {
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+          select: {
+            id: true,
+            status: true,
+            days: true,
+            expiresAt: true,
+            comment: true,
+            releasedAt: true,
+            releaseReason: true,
+            createdAt: true,
+            customer: { select: { id: true, name: true, phone: true } },
+            manager: { select: { id: true, name: true } },
+            contract: { select: { id: true, number: true } },
+          },
+        },
         customers: {
           select: {
             id: true,
@@ -538,12 +578,13 @@ export class ApartmentsService {
     });
     if (!apt) throw new NotFoundException('Apartment not found');
 
-    const { customers, leads, contracts, ...core } = apt;
+    const { customers, leads, contracts, bookings, ...core } = apt;
     return {
       ...this.serializeUnit(core as ApartmentUnitWithLayout),
       customers,
       leads,
       contracts,
+      bookings,
     };
   }
 
