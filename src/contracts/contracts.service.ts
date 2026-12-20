@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -26,6 +27,7 @@ import {
 } from '../common/money';
 import { customerBalance } from '../customers/customer-balance';
 import { reallocateContract } from './payment-allocation';
+import { expireBookings } from '../bookings/booking-expiry';
 import { financeOf, FINANCE_SELECT } from './contract-finance';
 import { CreateContractDto } from './dto/create-contract.dto';
 import { UpdateContractDto } from './dto/update-contract.dto';
@@ -293,6 +295,19 @@ export class ContractsService {
     });
     if (!customer) throw new NotFoundException('Customer not found');
 
+    // Бронь держит квартиру за конкретным клиентом: другому её не оформить,
+    // пока бронь не снята или не истекла.
+    await expireBookings(this.prisma, projectId);
+    const booking = await this.prisma.booking.findFirst({
+      where: { apartmentId: dto.apartmentId, status: 'ACTIVE' },
+      include: { customer: { select: { name: true } } },
+    });
+    if (booking && booking.customerId !== dto.customerId) {
+      throw new ConflictException(
+        `Квартира забронирована за ${booking.customer.name} до ${booking.expiresAt.toLocaleDateString('ru-RU', { timeZone: 'Asia/Tashkent' })}. Снимите бронь или оформите договор на этого клиента.`,
+      );
+    }
+
     const settings = await this.crmSettings.get(projectId);
     const currency: Currency = dto.currency ?? settings.defaultCurrency;
     const rate =
@@ -440,6 +455,20 @@ export class ContractsService {
       await tx.apartmentUnit.update({
         where: { id: dto.apartmentId },
         data: { status: aptStatus },
+      });
+
+      // Бронь этого клиента на квартиру превращается в договор
+      await tx.booking.updateMany({
+        where: {
+          apartmentId: dto.apartmentId,
+          customerId: dto.customerId,
+          status: 'ACTIVE',
+        },
+        data: {
+          status: 'CONVERTED',
+          contractId: created.id,
+          releasedAt: new Date(),
+        },
       });
 
       return [created];

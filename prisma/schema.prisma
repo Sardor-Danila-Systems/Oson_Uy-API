@@ -151,6 +151,7 @@ model Developer {
     // contracts where this developer is the responsible manager
     managedContracts Contract[] @relation("ContractManager")
     brokerContracts  Contract[] @relation("ContractBroker")
+    managedBookings  Booking[]  @relation("BookingManager")
     auditLogs        AuditLog[]
 
     @@map("developers")
@@ -233,6 +234,7 @@ model Project {
     customers          Customer[]
     buildingProgress   BuildingProgress?
     contracts          Contract[]
+    bookings           Booking[]
     contractTemplates  ContractTemplate[]
     buildings          Building[]
     scene3d            Scene3D?
@@ -406,6 +408,7 @@ model ApartmentUnit {
     customers     Customer[]
     leads         Lead[]
     contracts     Contract[]
+    bookings      Booking[]
 
     @@unique([projectId, sectionKey, number])
     @@index([projectId, floor])
@@ -413,6 +416,50 @@ model ApartmentUnit {
     @@index([layoutVariantId])
     @@index([buildingId])
     @@map("apartments")
+}
+
+// ─── Бронь квартиры со сроком ─────────────────────────────────────────────────
+
+enum BookingStatus {
+    /// Действует: квартира в статусе RESERVED до expiresAt
+    ACTIVE
+    /// Снята вручную
+    RELEASED
+    /// Снята автоматически по истечении срока
+    EXPIRED
+    /// По брони оформлен договор
+    CONVERTED
+}
+
+model Booking {
+    id            Int           @id @default(autoincrement())
+    projectId     Int           @map("project_id")
+    apartmentId   Int           @map("apartment_id")
+    customerId    Int           @map("customer_id")
+    /// Кто забронировал
+    managerId     Int?          @map("manager_id")
+    status        BookingStatus @default(ACTIVE)
+    /// Срок брони в днях (с учётом продлений)
+    days          Int
+    expiresAt     DateTime      @map("expires_at")
+    comment       String?
+    /// Договор, оформленный по брони
+    contractId    Int?          @map("contract_id")
+    releasedAt    DateTime?     @map("released_at")
+    releaseReason String?       @map("release_reason")
+    createdAt     DateTime      @default(now()) @map("created_at")
+    updatedAt     DateTime      @updatedAt @map("updated_at")
+
+    project   Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+    apartment ApartmentUnit @relation(fields: [apartmentId], references: [id], onDelete: Cascade)
+    customer  Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+    manager   Developer?    @relation("BookingManager", fields: [managerId], references: [id], onDelete: SetNull)
+    contract  Contract?     @relation(fields: [contractId], references: [id], onDelete: SetNull)
+
+    @@index([projectId, status])
+    @@index([apartmentId, status])
+    @@index([status, expiresAt])
+    @@map("bookings")
 }
 
 // ─── 3D Viewer (Osonly 3D) ────────────────────────────────────────────────────
@@ -551,6 +598,7 @@ model Customer {
     documents CustomerDocument[]
     sessions  CustomerSession[]
     contracts Contract[]
+    bookings  Booking[]
 
     @@index([projectId])
     @@index([phone])
@@ -679,6 +727,7 @@ model Contract {
     payments        CustomerPayment[]
     paymentSchedule PaymentScheduleItem[]
     documents       CustomerDocument[]
+    bookings        Booking[]
 
     @@unique([projectId, number])
     @@index([projectId])
