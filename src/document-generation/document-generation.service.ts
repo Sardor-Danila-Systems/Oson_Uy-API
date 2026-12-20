@@ -10,6 +10,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as https from 'https';
 import * as http from 'http';
+import { financeOf } from '../contracts/contract-finance';
 
 export type DocLang = 'uz' | 'uz_cyrillic' | 'ru';
 export type DocType = 'CONTRACT' | 'GUARANTEE_LETTER' | 'PAYMENT_SCHEDULE';
@@ -78,13 +79,7 @@ export class DocumentGenerationService {
 
     // 3. Fallback to local file template
     const fileName = `${type.toLowerCase()}_${lang}.docx`;
-    const localPath = path.join(
-      __dirname,
-      '..',
-      '..',
-      'templates',
-      fileName,
-    );
+    const localPath = path.join(__dirname, '..', '..', 'templates', fileName);
     if (fs.existsSync(localPath)) {
       return fs.readFileSync(localPath);
     }
@@ -135,12 +130,12 @@ export class DocumentGenerationService {
 
     if (!contract) throw new NotFoundException('Contract not found');
 
-    const paidUzs = contract.payments.reduce((s, p) => s + p.amountUzs, 0n);
-    const remainingUzs = contract.totalPriceUzs - paidUzs;
+    const { paidUzs, remainingUzs } = financeOf(contract);
     const firstPaymentPercent =
       contract.totalPriceUzs > 0n
         ? (
-            (Number(contract.firstPaymentUzs) / Number(contract.totalPriceUzs)) *
+            (Number(contract.firstPaymentUzs) /
+              Number(contract.totalPriceUzs)) *
             100
           ).toFixed(2)
         : '0.00';
@@ -187,7 +182,9 @@ export class DocumentGenerationService {
       customer_passport_series: contract.customer.passportSeries ?? '',
       customer_passport_number: contract.customer.passportNumber ?? '',
       customer_passport_issued_by: contract.customer.passportIssuedBy ?? '',
-      customer_passport_issued_at: this.formatDate(contract.customer.passportIssuedAt),
+      customer_passport_issued_at: this.formatDate(
+        contract.customer.passportIssuedAt,
+      ),
       customer_pinfl: contract.customer.pinfl ?? '',
       customer_birth_date: this.formatDate(contract.customer.birthDate),
       customer_address: contract.customer.address ?? '',
@@ -203,7 +200,11 @@ export class DocumentGenerationService {
         row_num: i + 1,
         due_date: this.formatDate(item.dueDate),
         amount: this.formatUzs(item.amountUzs),
-        is_paid: item.isPaid ? 'Оплачено' : '',
+        is_paid: item.isPaid
+          ? 'Оплачено'
+          : item.paidAmount.gt(0)
+            ? 'Частично'
+            : '',
         paid_at: item.isPaid ? this.formatDate(item.paidAt) : '',
       })),
 

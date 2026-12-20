@@ -1,14 +1,9 @@
 import { ApiProperty } from '@nestjs/swagger';
+import { CustomerProfileDto } from './customer-profile.dto';
 import { Type } from 'class-transformer';
-import {
-  IsInt,
-  IsOptional,
-  IsString,
-  Min,
-  MinLength,
-} from 'class-validator';
+import { IsInt, IsOptional, IsString, Min, MinLength } from 'class-validator';
 
-export class CreateCustomerDto {
+export class CreateCustomerDto extends CustomerProfileDto {
   @ApiProperty()
   @IsString()
   @MinLength(2)
@@ -46,46 +41,4 @@ export class CreateCustomerDto {
   @IsInt()
   @Min(0)
   monthlyDueUzs?: number | null;
-
-  // ── Паспортные / контактные данные покупателя ──────────────────────────────
-
-  @ApiProperty({ required: false })
-  @IsOptional()
-  @IsString()
-  passportSeries?: string;
-
-  @ApiProperty({ required: false })
-  @IsOptional()
-  @IsString()
-  passportNumber?: string;
-
-  @ApiProperty({ required: false })
-  @IsOptional()
-  @IsString()
-  passportIssuedBy?: string;
-
-  @ApiProperty({ required: false })
-  @IsOptional()
-  @IsString()
-  pinfl?: string;
-
-  @ApiProperty({ required: false })
-  @IsOptional()
-  @IsString()
-  address?: string;
-
-  @ApiProperty({ required: false })
-  @IsOptional()
-  @IsString()
-  city?: string;
-
-  @ApiProperty({ required: false })
-  @IsOptional()
-  @IsString()
-  region?: string;
-
-  @ApiProperty({ required: false })
-  @IsOptional()
-  @IsString()
-  email?: string;
 }

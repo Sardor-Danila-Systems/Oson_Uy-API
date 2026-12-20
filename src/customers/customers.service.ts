@@ -16,12 +16,73 @@ import { FilterCustomerDto } from './dto/filter-customer.dto';
 import { CreateCustomerPaymentDto } from './dto/create-customer-payment.dto';
 import { UpdateCustomerPaymentDto } from './dto/update-customer-payment.dto';
 import { CreateCustomerDocumentDto } from './dto/create-customer-document.dto';
+import { CustomerProfileDto } from './dto/customer-profile.dto';
+import { BalanceTopUpDto } from './dto/balance-top-up.dto';
+import { customerBalance, customerBalances } from './customer-balance';
+import { dec, toUzs } from '../common/money';
+import { financeOf, FINANCE_SELECT } from '../contracts/contract-finance';
+import { CrmSettingsService } from '../crm-settings/crm-settings.service';
+import { ExchangeRateService } from '../crm-settings/exchange-rate.service';
+
+/** Пустая строка → null, чтобы поля очищались, а не хранили пробелы. */
+const text = (v: string | null | undefined) =>
+  v === undefined ? undefined : v === null ? null : v.trim() || null;
+const day = (v: string | null | undefined) =>
+  v === undefined ? undefined : v === null || v === '' ? null : new Date(v);
+
+/**
+ * Поля карточки покупателя из DTO → данные Prisma. Ключи, которых нет в DTO,
+ * не попадают в результат, поэтому подходит и для создания, и для частичного обновления.
+ */
+export function customerProfileData(
+  dto: CustomerProfileDto,
+): Prisma.CustomerUncheckedUpdateInput {
+  const data: Prisma.CustomerUncheckedUpdateInput = {};
+  if (dto.type !== undefined) data.type = dto.type;
+  if (dto.extraPhones !== undefined) {
+    data.extraPhones = Array.from(
+      new Set(dto.extraPhones.map(normalizePhone).filter((p) => p.length >= 5)),
+    );
+  }
+  const textKeys = [
+    'passportSeries',
+    'passportNumber',
+    'passportIssuedBy',
+    'pinfl',
+    'address',
+    'city',
+    'region',
+    'email',
+    'inn',
+    'directorName',
+    'bankName',
+    'bankMfo',
+    'bankAccount',
+  ] as const;
+  for (const k of textKeys) {
+    const v = text(dto[k]);
+    if (v !== undefined)
+      data[k] = k === 'passportSeries' && v ? v.toUpperCase() : v;
+  }
+  const dateKeys = [
+    'passportIssuedAt',
+    'passportExpiresAt',
+    'birthDate',
+  ] as const;
+  for (const k of dateKeys) {
+    const v = day(dto[k]);
+    if (v !== undefined) data[k] = v;
+  }
+  return data;
+}
 
 @Injectable()
 export class CustomersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly apartmentsService: ApartmentsService,
+    private readonly crmSettings: CrmSettingsService,
+    private readonly rates: ExchangeRateService,
   ) {}
 
   private async newAccessCode(): Promise<string> {
@@ -34,6 +95,21 @@ export class CustomersService {
       if (!taken) return code;
     }
     throw new BadRequestException('Could not allocate access code');
+  }
+
+  /** Поиск по цифрам: телефоны (включая дополнительные), ПИНФЛ, паспорт, ИНН. */
+  private digitSearch(search: string): Prisma.CustomerWhereInput[] {
+    const digits = search.replace(/\D/g, '');
+    if (digits.length < 3) return [];
+    const fullPhones = [digits];
+    if (digits.length === 9) fullPhones.push(`998${digits}`);
+    return [
+      { phone: { contains: digits } },
+      { extraPhones: { hasSome: fullPhones } },
+      { pinfl: { contains: digits } },
+      { passportNumber: { contains: digits } },
+      { inn: { contains: digits } },
+    ];
   }
 
   async list(projectId: number, developerId: number, query: FilterCustomerDto) {
@@ -49,7 +125,7 @@ export class CustomersService {
         ? {
             OR: [
               { name: { contains: search, mode: 'insensitive' } },
-              { phone: { contains: search.replace(/\D/g, '') } },
+              ...this.digitSearch(search),
             ],
           }
         : {}),
@@ -89,15 +165,11 @@ export class CustomersService {
           },
           orderBy: { contractDate: 'desc' },
           select: {
+            ...FINANCE_SELECT,
             id: true,
             number: true,
             customerId: true,
-            status: true,
             totalPriceUzs: true,
-            payments: { select: { amountUzs: true } },
-            paymentSchedule: {
-              select: { isPaid: true, dueDate: true, amountUzs: true },
-            },
           },
         })
       : [];
@@ -113,39 +185,41 @@ export class CustomersService {
         paidUzs: bigint;
         remainingUzs: bigint;
         debtUzs: bigint;
+        overdueDays: number;
+        currency: string;
       }
     >();
     for (const c of contracts) {
       if (financeByCustomer.has(c.customerId)) continue; // latest only
-      const paid = c.payments.reduce((s, p) => s + p.amountUzs, 0n);
-      const remaining = c.totalPriceUzs - paid;
-      const debt = c.paymentSchedule
-        .filter((s) => !s.isPaid && new Date(s.dueDate) < now)
-        .reduce((s, i) => s + i.amountUzs, 0n);
+      const f = financeOf(c, now);
       financeByCustomer.set(c.customerId, {
         contractId: c.id,
         contractNumber: c.number,
         status: c.status,
         totalPriceUzs: c.totalPriceUzs,
-        paidUzs: paid,
-        remainingUzs: remaining,
-        debtUzs: debt,
+        paidUzs: f.paidUzs,
+        remainingUzs: f.remainingUzs,
+        debtUzs: f.overdueUzs,
+        overdueDays: f.overdueDays,
+        currency: c.currency,
       });
     }
 
-    const enriched = items.map((c) => ({
-      ...c,
-      finance: financeByCustomer.get(c.id) ?? null,
-    }));
+    const balances = await customerBalances(this.prisma, customerIds);
+    const enriched = items.map((c) => {
+      const b = balances.get(c.id);
+      return {
+        ...c,
+        finance: financeByCustomer.get(c.id) ?? null,
+        // Баланс клиента (аванс/переплата) — только если не нулевой
+        balance: b && (!b.UZS.isZero() || !b.USD.isZero()) ? b : null,
+      };
+    });
 
     return { items: enriched, total, page, limit };
   }
 
-  async create(
-    projectId: number,
-    dto: CreateCustomerDto,
-    developerId: number,
-  ) {
+  async create(projectId: number, dto: CreateCustomerDto, developerId: number) {
     await this.apartmentsService.assertProjectMember(projectId, developerId);
     const phone = normalizePhone(dto.phone);
     if (!phone) throw new BadRequestException('Invalid phone');
@@ -172,14 +246,7 @@ export class CustomersService {
         totalPriceUzs: dto.totalPriceUzs ?? null,
         monthlyDueUzs: dto.monthlyDueUzs ?? null,
         notes: dto.notes?.trim() || null,
-        passportSeries: dto.passportSeries?.trim() || null,
-        passportNumber: dto.passportNumber?.trim() || null,
-        passportIssuedBy: dto.passportIssuedBy?.trim() || null,
-        pinfl: dto.pinfl?.trim() || null,
-        address: dto.address?.trim() || null,
-        city: dto.city?.trim() || null,
-        region: dto.region?.trim() || null,
-        email: dto.email?.trim() || null,
+        ...(customerProfileData(dto) as Prisma.CustomerUncheckedCreateInput),
       },
       include: { apartment: true },
     });
@@ -241,6 +308,7 @@ export class CustomersService {
         ...(dto.monthlyDueUzs !== undefined
           ? { monthlyDueUzs: dto.monthlyDueUzs }
           : {}),
+        ...customerProfileData(dto),
       },
       include: { apartment: true, payments: true, documents: true },
     });
@@ -284,15 +352,103 @@ export class CustomersService {
     developerId: number,
   ) {
     await this.findOne(projectId, customerId, developerId);
+    if (dto.type === 'BALANCE') {
+      throw new BadRequestException('Аванс на баланс вносится через /balance');
+    }
     return this.prisma.customerPayment.create({
       data: {
         customerId,
+        currency: 'UZS',
+        amount: dec(dto.amountUzs),
+        contractAmount: dec(0),
         amountUzs: dto.amountUzs,
         paidAt: new Date(dto.paidAt),
         comment: dto.comment?.trim() || null,
         type: dto.type ?? 'OTHER',
       },
     });
+  }
+
+  // ── Баланс клиента (UZS и USD) ───────────────────────────────────────────
+
+  /** Баланс по валютам и история движений. */
+  async getBalance(projectId: number, customerId: number, developerId: number) {
+    await this.findOne(projectId, customerId, developerId);
+    const [balance, entries] = await Promise.all([
+      customerBalance(this.prisma, customerId),
+      this.prisma.customerPayment.findMany({
+        where: {
+          customerId,
+          OR: [{ type: 'BALANCE' }, { method: 'BALANCE' }],
+        },
+        orderBy: [{ paidAt: 'desc' }, { id: 'desc' }],
+        select: {
+          id: true,
+          type: true,
+          method: true,
+          currency: true,
+          amount: true,
+          amountUzs: true,
+          exchangeRate: true,
+          paidAt: true,
+          comment: true,
+          balanceSourceId: true,
+          contract: { select: { id: true, number: true } },
+        },
+      }),
+    ]);
+    return {
+      balance,
+      // Для истории: приход на баланс — плюс, списание — минус
+      entries: entries.map((e) => ({
+        ...e,
+        delta: e.type === 'BALANCE' ? e.amount : e.amount.neg(),
+      })),
+    };
+  }
+
+  /** Принять аванс на баланс клиента (без договора). */
+  async topUpBalance(
+    projectId: number,
+    customerId: number,
+    dto: BalanceTopUpDto,
+    developerId: number,
+  ) {
+    await this.findOne(projectId, customerId, developerId);
+    const paidAt = new Date(dto.paidAt);
+    let rate: Prisma.Decimal | null = null;
+    if (dto.currency === 'USD') {
+      if (dto.exchangeRate !== undefined) rate = dec(dto.exchangeRate);
+      else {
+        const settings = await this.crmSettings.get(projectId);
+        rate =
+          settings.usdRate ??
+          (await this.rates
+            .usd(paidAt.toISOString().slice(0, 10))
+            .then((r) => (r ? dec(r.rate) : null)));
+      }
+      if (!rate) throw new BadRequestException('Укажите курс (сумов за 1 USD)');
+    }
+    const amount = dec(dto.amount).toDecimalPlaces(
+      dto.currency === 'UZS' ? 0 : 2,
+      Prisma.Decimal.ROUND_HALF_UP,
+    );
+    await this.prisma.customerPayment.create({
+      data: {
+        customerId,
+        contractId: null,
+        currency: dto.currency,
+        amount,
+        exchangeRate: rate,
+        contractAmount: dec(0),
+        amountUzs: toUzs(amount, dto.currency, rate),
+        paidAt,
+        type: 'BALANCE',
+        method: dto.method,
+        comment: dto.comment?.trim() || 'Аванс на баланс',
+      },
+    });
+    return this.getBalance(projectId, customerId, developerId);
   }
 
   async updatePayment(
@@ -307,10 +463,25 @@ export class CustomersService {
       where: { id: paymentId, customerId },
     });
     if (!pay) throw new NotFoundException('Payment not found');
+    this.assertLegacyPayment(pay);
+    if (dto.amountUzs != null && pay.type === 'BALANCE') {
+      const balance = await customerBalance(this.prisma, customerId);
+      const after = balance[pay.currency].sub(pay.amount).add(dto.amountUzs);
+      if (pay.currency !== 'UZS' || after.lt(0)) {
+        throw new BadRequestException(
+          'Аванс уже частично потрачен или внесён в USD — удалите его и внесите заново',
+        );
+      }
+    }
+    if (dto.type === 'BALANCE' && pay.type !== 'BALANCE') {
+      throw new BadRequestException('Аванс на баланс вносится через /balance');
+    }
     return this.prisma.customerPayment.update({
       where: { id: paymentId },
       data: {
-        ...(dto.amountUzs != null ? { amountUzs: dto.amountUzs } : {}),
+        ...(dto.amountUzs != null
+          ? { amountUzs: dto.amountUzs, amount: dec(dto.amountUzs) }
+          : {}),
         ...(dto.paidAt != null ? { paidAt: new Date(dto.paidAt) } : {}),
         ...(dto.comment !== undefined ? { comment: dto.comment } : {}),
         ...(dto.type != null ? { type: dto.type } : {}),
@@ -329,8 +500,37 @@ export class CustomersService {
       where: { id: paymentId, customerId },
     });
     if (!pay) throw new NotFoundException('Payment not found');
+    this.assertLegacyPayment(pay);
+    if (pay.type === 'BALANCE') {
+      const balance = await customerBalance(this.prisma, customerId);
+      if (balance[pay.currency].lt(pay.amount)) {
+        throw new BadRequestException(
+          'Этот аванс уже потрачен на оплату договора — сначала удалите списание с баланса',
+        );
+      }
+    }
     await this.prisma.customerPayment.delete({ where: { id: paymentId } });
     return { ok: true };
+  }
+
+  /**
+   * Платежи по договору и переплаты меняются только через договор, иначе
+   * разъедется распределение по графику и баланс клиента.
+   */
+  private assertLegacyPayment(pay: {
+    contractId: number | null;
+    balanceSourceId: number | null;
+  }) {
+    if (pay.contractId !== null) {
+      throw new BadRequestException(
+        'Это платёж по договору — измените или удалите его на странице договора',
+      );
+    }
+    if (pay.balanceSourceId !== null) {
+      throw new BadRequestException(
+        'Это переплата по платежу договора — удалите исходный платёж на странице договора',
+      );
+    }
   }
 
   async addDocument(
@@ -371,7 +571,9 @@ export class CustomersService {
     const customer = await this.prisma.customer.findUnique({
       where: { id: customerId },
       include: {
-        project: { include: { developer: { select: { id: true, name: true } } } },
+        project: {
+          include: { developer: { select: { id: true, name: true } } },
+        },
         apartment: { include: APARTMENT_UNIT_LAYOUT_INCLUDE },
         payments: { orderBy: { paidAt: 'desc' } },
         documents: { orderBy: { createdAt: 'desc' } },
@@ -387,10 +589,10 @@ export class CustomersService {
     const total = Number(
       customer.totalPriceUzs ?? customer.apartment?.priceUzs ?? 0,
     );
-    const paid = customer.payments.reduce(
-      (s, p) => s + Number(p.amountUzs),
-      0,
-    );
+    // Оплата с баланса — не новые деньги: они уже учтены, когда пришли на баланс
+    const paid = customer.payments
+      .filter((p) => p.method !== 'BALANCE')
+      .reduce((s, p) => s + Number(p.amountUzs), 0);
     const remaining = Math.max(0, total - paid);
 
     return {
@@ -429,5 +631,4 @@ export class CustomersService {
       },
     };
   }
-
 }

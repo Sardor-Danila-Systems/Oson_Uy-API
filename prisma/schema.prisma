@@ -91,6 +91,8 @@ enum CustomerPaymentType {
     INSTALLMENT
     FULL
     OTHER
+    /// Зачисление на баланс клиента (переплата или аванс без договора)
+    BALANCE
 }
 
 /// Способ оплаты — «касса», в которую попадают деньги
@@ -98,6 +100,20 @@ enum PayMethod {
     CASH // Наличные
     P2P // Карта / перевод карта→карта (P2P)
     BANK // Банковский счёт
+    TERMINAL // Терминал (оплата картой через POS)
+    BALANCE // Списание с баланса клиента — не касса, деньги уже были получены раньше
+}
+
+/// Тип покупателя: физическое или юридическое лицо
+enum CustomerType {
+    INDIVIDUAL // Физ. лицо
+    LEGAL // Юр. лицо
+}
+
+/// Валюта договора и платежа
+enum Currency {
+    UZS
+    USD
 }
 
 enum ConstructionStageKey {
@@ -135,6 +151,7 @@ model Developer {
     // contracts where this developer is the responsible manager
     managedContracts Contract[] @relation("ContractManager")
     brokerContracts  Contract[] @relation("ContractBroker")
+    managedBookings  Booking[]  @relation("BookingManager")
     auditLogs        AuditLog[]
 
     @@map("developers")
@@ -217,12 +234,14 @@ model Project {
     customers          Customer[]
     buildingProgress   BuildingProgress?
     contracts          Contract[]
+    bookings           Booking[]
     contractTemplates  ContractTemplate[]
     buildings          Building[]
     scene3d            Scene3D?
     expenses           Expense[]
     cashTransfers      CashTransfer[]
     auditLogs          AuditLog[]
+    crmSettings        ProjectCrmSettings?
 
     @@index([developerId])
     @@map("projects")
@@ -244,6 +263,35 @@ model ProjectMember {
     @@unique([projectId, developerId])
     @@index([developerId])
     @@map("project_members")
+}
+
+/// Настройки учёта продаж проекта: нумерация договоров, валюта, пени, бронь.
+model ProjectCrmSettings {
+    id                   Int      @id @default(autoincrement())
+    projectId            Int      @unique @map("project_id")
+    /// Префикс номера договора, например "AVE". null — первые 3 буквы названия проекта
+    contractNumberPrefix String?  @map("contract_number_prefix")
+    /// Следующий порядковый номер договора
+    contractNumberNext   Int      @default(1) @map("contract_number_next")
+    /// Минимальная длина числовой части (0 — без ведущих нулей): 3 → AVE-007
+    contractNumberPad    Int      @default(0) @map("contract_number_pad")
+    defaultCurrency      Currency @default(UZS) @map("default_currency")
+    /// Курс по умолчанию: сколько сумов за 1 USD
+    usdRate              Decimal? @map("usd_rate") @db.Decimal(14, 2)
+    /// Пени: процент от просроченной суммы за каждый день просрочки
+    penaltyRatePerDay    Decimal? @map("penalty_rate_per_day") @db.Decimal(7, 4)
+    /// Пени не начисляются первые N дней просрочки
+    penaltyGraceDays     Int      @default(0) @map("penalty_grace_days")
+    /// Потолок пени в процентах от просроченной суммы
+    penaltyMaxPercent    Decimal? @map("penalty_max_percent") @db.Decimal(7, 2)
+    /// Срок брони по умолчанию, дней
+    bookingDefaultDays   Int      @default(3) @map("booking_default_days")
+    createdAt            DateTime @default(now()) @map("created_at")
+    updatedAt            DateTime @updatedAt @map("updated_at")
+
+    project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+    @@map("project_crm_settings")
 }
 
 model ProjectProgressMilestone {
@@ -360,6 +408,7 @@ model ApartmentUnit {
     customers     Customer[]
     leads         Lead[]
     contracts     Contract[]
+    bookings      Booking[]
 
     @@unique([projectId, sectionKey, number])
     @@index([projectId, floor])
@@ -367,6 +416,53 @@ model ApartmentUnit {
     @@index([layoutVariantId])
     @@index([buildingId])
     @@map("apartments")
+}
+
+// ─── Бронь квартиры со сроком ─────────────────────────────────────────────────
+
+enum BookingStatus {
+    /// Действует: квартира в статусе RESERVED до expiresAt
+    ACTIVE
+    /// Снята вручную
+    RELEASED
+    /// Снята автоматически по истечении срока
+    EXPIRED
+    /// По брони оформлен договор
+    CONVERTED
+}
+
+model Booking {
+    id            Int           @id @default(autoincrement())
+    projectId     Int           @map("project_id")
+    apartmentId   Int           @map("apartment_id")
+    customerId    Int           @map("customer_id")
+    /// Кто забронировал
+    managerId     Int?          @map("manager_id")
+    status        BookingStatus @default(ACTIVE)
+    /// Срок брони в днях (с учётом продлений)
+    days          Int
+    expiresAt     DateTime      @map("expires_at")
+    comment       String?
+    /// Договор, оформленный по брони
+    contractId    Int?          @map("contract_id")
+    releasedAt    DateTime?     @map("released_at")
+    releaseReason String?       @map("release_reason")
+    /// Откуда импортирована бронь, например "uysot:booking:…"
+    externalRef   String?       @map("external_ref")
+    createdAt     DateTime      @default(now()) @map("created_at")
+    updatedAt     DateTime      @updatedAt @map("updated_at")
+
+    project   Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+    apartment ApartmentUnit @relation(fields: [apartmentId], references: [id], onDelete: Cascade)
+    customer  Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+    manager   Developer?    @relation("BookingManager", fields: [managerId], references: [id], onDelete: SetNull)
+    contract  Contract?     @relation(fields: [contractId], references: [id], onDelete: SetNull)
+
+    @@index([projectId, status])
+    @@index([apartmentId, status])
+    @@index([status, expiresAt])
+    @@index([externalRef])
+    @@map("bookings")
 }
 
 // ─── 3D Viewer (Osonly 3D) ────────────────────────────────────────────────────
@@ -465,14 +561,26 @@ model Customer {
     id                Int      @id @default(autoincrement())
     projectId         Int      @map("project_id")
     apartmentId       Int?     @map("apartment_id")
+    type              CustomerType @default(INDIVIDUAL)
+    /// ФИО физ. лица или название организации
     name              String
+    /// Основной телефон (для входа в кабинет покупателя и SMS)
     phone             String
+    /// Дополнительные телефоны, только цифры: 998XXXXXXXXX
+    extraPhones       String[] @default([]) @map("extra_phones")
     // Extended buyer info
     passportSeries    String?  @map("passport_series")
     passportNumber    String?  @map("passport_number")
     passportIssuedBy  String?  @map("passport_issued_by")
     passportIssuedAt  DateTime? @map("passport_issued_at")
+    passportExpiresAt DateTime? @map("passport_expires_at")
     pinfl             String?  // Individual taxpayer number
+    // Юр. лицо
+    inn               String?  // ИНН (СТИР) организации
+    directorName      String?  @map("director_name")
+    bankName          String?  @map("bank_name")
+    bankMfo           String?  @map("bank_mfo")
+    bankAccount       String?  @map("bank_account")
     birthDate         DateTime? @map("birth_date")
     address           String?
     city              String?
@@ -484,6 +592,8 @@ model Customer {
     totalPriceUzs     BigInt?  @map("total_price_uzs")
     monthlyDueUzs     BigInt?  @map("monthly_due_uzs")
     notes             String?
+    /// Откуда импортирован клиент, например "uysot:client:…" (null — создан в Oson Uy)
+    externalRef       String?  @map("external_ref")
     createdAt         DateTime @default(now()) @map("created_at")
     updatedAt         DateTime @updatedAt @map("updated_at")
 
@@ -493,9 +603,11 @@ model Customer {
     documents CustomerDocument[]
     sessions  CustomerSession[]
     contracts Contract[]
+    bookings  Booking[]
 
     @@index([projectId])
     @@index([phone])
+    @@index([externalRef])
     @@map("customers")
 }
 
@@ -517,6 +629,15 @@ model CustomerPayment {
     id          Int                 @id @default(autoincrement())
     customerId  Int                 @map("customer_id")
     contractId  Int?                @map("contract_id")
+    /// Валюта, в которой клиент заплатил
+    currency    Currency            @default(UZS)
+    /// Сумма в валюте платежа (отрицательная — возврат)
+    amount      Decimal             @db.Decimal(18, 2)
+    /// Курс платежа, сумов за 1 USD (если платёж или договор в USD)
+    exchangeRate Decimal?           @map("exchange_rate") @db.Decimal(14, 2)
+    /// Сколько зачтено в договор, в валюте договора
+    contractAmount Decimal          @map("contract_amount") @db.Decimal(18, 2)
+    /// Эквивалент в сумах — для касс и аналитики
     amountUzs   BigInt              @map("amount_uzs")
     paidAt      DateTime            @map("paid_at")
     comment     String?
@@ -526,12 +647,21 @@ model CustomerPayment {
     createdAt   DateTime            @default(now()) @map("created_at")
     updatedAt   DateTime            @updatedAt @map("updated_at")
 
+    /// Для зачисления переплаты на баланс — платёж, из которого она возникла
+    balanceSourceId Int?            @map("balance_source_id")
+    /// Откуда импортирован платёж, например "uysot:payment:…"
+    externalRef     String?             @map("external_ref")
+
     customer             Customer              @relation(fields: [customerId], references: [id], onDelete: Cascade)
     contract             Contract?             @relation(fields: [contractId], references: [id], onDelete: SetNull)
     paymentScheduleItems PaymentScheduleItem[]
+    balanceSource        CustomerPayment?      @relation("BalanceOverpayment", fields: [balanceSourceId], references: [id], onDelete: Cascade)
+    overpayments         CustomerPayment[]     @relation("BalanceOverpayment")
 
     @@index([customerId])
     @@index([contractId])
+    @@index([balanceSourceId])
+    @@index([externalRef])
     @@map("customer_payments")
 }
 
@@ -563,10 +693,26 @@ model Contract {
     managerId       Int?           @map("manager_id")
     brokerId        Int?           @map("broker_id")
 
-    /// Auto-generated: PREFIX-N, e.g. AVE-9
-    number          String         @unique
+    /// PREFIX-N по счётчику проекта (AVE-9) или номер, введённый вручную; уникален в проекте
+    number          String
     status          ContractStatus @default(ACTIVE)
     paymentMethod   PaymentMethod  @default(INSTALLMENT)
+
+    /// Валюта договора. Суммы *Amount — в валюте договора, *Uzs — эквивалент в сумах по курсу договора
+    currency           Currency @default(UZS)
+    /// Курс договора: сумов за 1 USD (для договоров в USD)
+    exchangeRate       Decimal? @map("exchange_rate") @db.Decimal(14, 2)
+    totalAmount        Decimal  @default(0) @map("total_amount") @db.Decimal(18, 2)
+    firstPaymentAmount Decimal  @default(0) @map("first_payment_amount") @db.Decimal(18, 2)
+    monthlyAmount      Decimal? @map("monthly_amount") @db.Decimal(18, 2)
+    /// Скидка суммой в валюте договора (в дополнение к discountPercent)
+    discountAmount     Decimal  @default(0) @map("discount_amount") @db.Decimal(18, 2)
+    /// Цена за м² по договору в валюте договора
+    pricePerM2         Decimal? @map("price_per_m2") @db.Decimal(18, 2)
+    /// Пени по договору (null — из настроек проекта)
+    penaltyRatePerDay  Decimal? @map("penalty_rate_per_day") @db.Decimal(7, 4)
+    penaltyGraceDays   Int?     @map("penalty_grace_days")
+    penaltyMaxPercent  Decimal? @map("penalty_max_percent") @db.Decimal(7, 2)
 
     totalPriceUzs   BigInt         @map("total_price_uzs")
     discountPercent Float          @default(0) @map("discount_percent")
@@ -578,6 +724,8 @@ model Contract {
 
     contractDate    DateTime       @default(now()) @map("contract_date")
     notes           String?
+    /// Откуда импортирован договор, например "uysot:contract:261930292"
+    externalRef     String?        @map("external_ref")
 
     createdAt       DateTime       @default(now()) @map("created_at")
     updatedAt       DateTime       @updatedAt @map("updated_at")
@@ -590,11 +738,14 @@ model Contract {
     payments        CustomerPayment[]
     paymentSchedule PaymentScheduleItem[]
     documents       CustomerDocument[]
+    bookings        Booking[]
 
+    @@unique([projectId, number])
     @@index([projectId])
     @@index([customerId])
     @@index([apartmentId])
     @@index([status])
+    @@index([externalRef])
     @@map("contracts")
 }
 
@@ -603,7 +754,12 @@ model PaymentScheduleItem {
     contractId  Int       @map("contract_id")
     paymentId   Int?      @map("payment_id")
     dueDate     DateTime  @map("due_date")
+    /// Сумма платежа в валюте договора
+    amount      Decimal   @default(0) @db.Decimal(18, 2)
+    /// Эквивалент в сумах по курсу договора
     amountUzs   BigInt    @map("amount_uzs")
+    /// Сколько уже покрыто платежами (FIFO), в валюте договора
+    paidAmount  Decimal   @default(0) @map("paid_amount") @db.Decimal(18, 2)
     isPaid      Boolean   @default(false) @map("is_paid")
     paidAt      DateTime? @map("paid_at")
     sortOrder   Int       @default(0) @map("sort_order")
