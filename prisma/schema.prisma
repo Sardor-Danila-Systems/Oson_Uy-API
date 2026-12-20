@@ -447,6 +447,8 @@ model Booking {
     contractId    Int?          @map("contract_id")
     releasedAt    DateTime?     @map("released_at")
     releaseReason String?       @map("release_reason")
+    /// Откуда импортирована бронь, например "uysot:booking:…"
+    externalRef   String?       @map("external_ref")
     createdAt     DateTime      @default(now()) @map("created_at")
     updatedAt     DateTime      @updatedAt @map("updated_at")
 
@@ -459,6 +461,7 @@ model Booking {
     @@index([projectId, status])
     @@index([apartmentId, status])
     @@index([status, expiresAt])
+    @@index([externalRef])
     @@map("bookings")
 }
 
@@ -589,6 +592,8 @@ model Customer {
     totalPriceUzs     BigInt?  @map("total_price_uzs")
     monthlyDueUzs     BigInt?  @map("monthly_due_uzs")
     notes             String?
+    /// Откуда импортирован клиент, например "uysot:client:…" (null — создан в Oson Uy)
+    externalRef       String?  @map("external_ref")
     createdAt         DateTime @default(now()) @map("created_at")
     updatedAt         DateTime @updatedAt @map("updated_at")
 
@@ -602,6 +607,7 @@ model Customer {
 
     @@index([projectId])
     @@index([phone])
+    @@index([externalRef])
     @@map("customers")
 }
 
@@ -643,6 +649,8 @@ model CustomerPayment {
 
     /// Для зачисления переплаты на баланс — платёж, из которого она возникла
     balanceSourceId Int?            @map("balance_source_id")
+    /// Откуда импортирован платёж, например "uysot:payment:…"
+    externalRef     String?             @map("external_ref")
 
     customer             Customer              @relation(fields: [customerId], references: [id], onDelete: Cascade)
     contract             Contract?             @relation(fields: [contractId], references: [id], onDelete: SetNull)
@@ -653,6 +661,7 @@ model CustomerPayment {
     @@index([customerId])
     @@index([contractId])
     @@index([balanceSourceId])
+    @@index([externalRef])
     @@map("customer_payments")
 }
 
@@ -715,6 +724,8 @@ model Contract {
 
     contractDate    DateTime       @default(now()) @map("contract_date")
     notes           String?
+    /// Откуда импортирован договор, например "uysot:contract:261930292"
+    externalRef     String?        @map("external_ref")
 
     createdAt       DateTime       @default(now()) @map("created_at")
     updatedAt       DateTime       @updatedAt @map("updated_at")
@@ -734,6 +745,7 @@ model Contract {
     @@index([customerId])
     @@index([apartmentId])
     @@index([status])
+    @@index([externalRef])
     @@map("contracts")
 }
 
