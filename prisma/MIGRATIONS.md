@@ -33,7 +33,18 @@
    DATABASE_URL="<прод>" npx prisma migrate resolve --applied 0_baseline
    ```
 
-   Старые записи в `_prisma_migrations` остаются и ничему не мешают.
+   Старые записи в `_prisma_migrations` остаются и ничему не мешают, кроме упавших:
+   запись без `finished_at` и без `rolled_back_at` останавливает `migrate deploy`
+   с ошибкой P3009. На проде такая есть (`20260508110500_promo_codes`, май 2026,
+   таблицы promo_codes потом созданы через `db push`). Её отмечают как откаченную,
+   SQL при этом не выполняется:
+
+   ```bash
+   DATABASE_URL="<прод>" npx prisma migrate resolve --rolled-back 20260508110500_promo_codes
+   ```
+
+   Найти упавшие записи:
+   `select migration_name from _prisma_migrations where finished_at is null and rolled_back_at is null;`
 
 3. Проверить: `npx prisma migrate status` должен показать, что неприменённых миграций нет.
 
