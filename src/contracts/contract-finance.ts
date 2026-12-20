@@ -52,29 +52,10 @@ export function contractFinance(
   const remaining = c.totalAmount.sub(paidAmount);
   const remainingAmount = remaining.gt(0) ? remaining : ZERO;
 
-  let overdueAmount = ZERO;
-  let overdueSince: Date | null = null;
-  if (OPEN_STATUSES.includes(c.status)) {
-    const paidNonNeg = paidAmount.gt(0) ? paidAmount : ZERO;
-    const depositShort = c.firstPaymentAmount.sub(
-      paidNonNeg.lt(c.firstPaymentAmount) ? paidNonNeg : c.firstPaymentAmount,
-    );
-    if (depositShort.gt(0) && c.contractDate < now) {
-      overdueAmount = overdueAmount.add(depositShort);
-      overdueSince = c.contractDate;
-    }
-    for (const item of c.schedule) {
-      if (item.dueDate >= now) continue;
-      const left = item.amount.sub(item.paidAmount);
-      if (left.lte(0)) continue;
-      overdueAmount = overdueAmount.add(left);
-      if (!overdueSince || item.dueDate < overdueSince)
-        overdueSince = item.dueDate;
-    }
-  }
-  const overdueDays = overdueSince
-    ? Math.max(0, Math.floor((now.getTime() - overdueSince.getTime()) / DAY))
-    : 0;
+  const items = overdueItems(c, now, paidAmount);
+  const overdueAmount = items.reduce((s, i) => s.add(i.left), ZERO);
+  const overdueSince = items.length ? items[0].dueDate : null;
+  const overdueDays = items.length ? items[0].days : 0;
 
   const uzs = (v: Decimal) =>
     c.currency === 'USD' && !c.exchangeRate
@@ -91,6 +72,70 @@ export function contractFinance(
     remainingUzs: uzs(remainingAmount),
     overdueUzs: uzs(overdueAmount),
   };
+}
+
+export interface OverdueItem {
+  /** id строки графика; null — недоплата первоначального взноса. */
+  id: number | null;
+  dueDate: Date;
+  amount: Decimal;
+  paidAmount: Decimal;
+  /** Сколько не доплачено по строке, в валюте договора. */
+  left: Decimal;
+  days: number;
+}
+
+/**
+ * Просроченные части: недоплата взноса (если дата договора прошла) и
+ * непокрытые строки графика со сроком раньше `now`. Отсортированы от самой
+ * старой. Для завершённых и отменённых договоров — пусто.
+ */
+export function overdueItems(
+  c: Pick<
+    FinanceInput,
+    'status' | 'firstPaymentAmount' | 'contractDate' | 'payments'
+  > & {
+    schedule: (FinanceInput['schedule'][number] & { id?: number })[];
+  },
+  now: Date = new Date(),
+  paidAmount?: Decimal,
+): OverdueItem[] {
+  if (!OPEN_STATUSES.includes(c.status)) return [];
+  const days = (d: Date) =>
+    Math.max(0, Math.floor((now.getTime() - d.getTime()) / DAY));
+  const paid =
+    paidAmount ?? c.payments.reduce((s, p) => s.add(p.contractAmount), ZERO);
+  const paidNonNeg = paid.gt(0) ? paid : ZERO;
+  const out: OverdueItem[] = [];
+
+  const depositPaid = paidNonNeg.lt(c.firstPaymentAmount)
+    ? paidNonNeg
+    : c.firstPaymentAmount;
+  const depositShort = c.firstPaymentAmount.sub(depositPaid);
+  if (depositShort.gt(0) && c.contractDate < now) {
+    out.push({
+      id: null,
+      dueDate: c.contractDate,
+      amount: c.firstPaymentAmount,
+      paidAmount: depositPaid,
+      left: depositShort,
+      days: days(c.contractDate),
+    });
+  }
+  for (const item of c.schedule) {
+    if (item.dueDate >= now) continue;
+    const left = item.amount.sub(item.paidAmount);
+    if (left.lte(0)) continue;
+    out.push({
+      id: item.id ?? null,
+      dueDate: item.dueDate,
+      amount: item.amount,
+      paidAmount: item.paidAmount,
+      left,
+      days: days(item.dueDate),
+    });
+  }
+  return out.sort((a, b) => a.dueDate.getTime() - b.dueDate.getTime());
 }
 
 /** Поля договора и связей, нужные для contractFinance (для select/include). */

@@ -1,6 +1,6 @@
 import { dec } from '../common/money';
 import { allocatePayments } from './payment-allocation';
-import { contractFinance } from './contract-finance';
+import { contractFinance, overdueItems } from './contract-finance';
 
 const d = (s: string) => new Date(`${s}T00:00:00Z`);
 const items = (amounts: number[], start = '2027-01-20') =>
@@ -136,5 +136,52 @@ describe('contractFinance', () => {
     );
     expect(f.overdueAmount.toNumber()).toBe(0);
     expect(f.remainingUzs).toBe(3_870_000n);
+  });
+});
+
+describe('overdueItems', () => {
+  it('недоплата взноса и непокрытые строки, от самой старой', () => {
+    const items = overdueItems(
+      {
+        status: 'ACTIVE',
+        firstPaymentAmount: dec(100),
+        contractDate: d('2026-12-01'),
+        payments: [{ amountUzs: 60n, contractAmount: dec(60) }],
+        schedule: [
+          {
+            id: 7,
+            dueDate: d('2027-01-01'),
+            amount: dec(100),
+            paidAmount: dec(0),
+          },
+          {
+            id: 8,
+            dueDate: d('2027-02-01'),
+            amount: dec(100),
+            paidAmount: dec(0),
+          },
+        ],
+      },
+      d('2027-01-11'),
+    );
+    expect(items.map((i) => [i.id, i.left.toNumber(), i.days])).toEqual([
+      [null, 40, 41],
+      [7, 100, 10],
+    ]);
+  });
+
+  it('у отменённого договора пусто', () => {
+    expect(
+      overdueItems(
+        {
+          status: 'CANCELED',
+          firstPaymentAmount: dec(100),
+          contractDate: d('2026-12-01'),
+          payments: [],
+          schedule: [],
+        },
+        d('2027-01-11'),
+      ),
+    ).toEqual([]);
   });
 });

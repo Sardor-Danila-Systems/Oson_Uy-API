@@ -22,7 +22,8 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "test:e2e": "jest --config ./test/jest-e2e.json"
+    "test:e2e": "jest --config ./test/jest-e2e.json",
+    "import:uysot": "ts-node --transpile-only src/scripts/import-uysot.ts"
   },
   "dependencies": {
     "@gltf-transform/core": "^4.4.0",
@@ -40,6 +41,7 @@
     "class-validator": "^0.14.0",
     "docxtemplater": "^3.68.7",
     "draco3dgltf": "^1.5.7",
+    "exceljs": "^4.4.0",
     "expo-server-sdk": "^6.1.0",
     "helmet": "^8.1.0",
     "pizzip": "^3.2.0",
