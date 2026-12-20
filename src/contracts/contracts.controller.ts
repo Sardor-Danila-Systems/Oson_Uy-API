@@ -115,7 +115,8 @@ export class ContractsController {
     @Param('id', ParseIntPipe) id: number,
     @Param('paymentId', ParseIntPipe) paymentId: number,
     @Req() req: DevRequest,
-    @Body() dto: { amountUzs?: number; paidAt?: string; comment?: string | null },
+    @Body()
+    dto: { amountUzs?: number; paidAt?: string; comment?: string | null },
   ) {
     return this.service.updatePayment(
       projectId,
@@ -132,7 +133,7 @@ export class ContractsController {
     @Param('id', ParseIntPipe) id: number,
     @Param('itemId', ParseIntPipe) itemId: number,
     @Req() req: DevRequest,
-    @Body() dto: { amountUzs?: number; dueDate?: string },
+    @Body() dto: { amount?: number; amountUzs?: number; dueDate?: string },
   ) {
     return this.service.updateScheduleItem(
       projectId,
@@ -150,7 +151,12 @@ export class ContractsController {
     @Param('paymentId', ParseIntPipe) paymentId: number,
     @Req() req: DevRequest,
   ) {
-    return this.service.removePayment(projectId, id, paymentId, req.developerId!);
+    return this.service.removePayment(
+      projectId,
+      id,
+      paymentId,
+      req.developerId!,
+    );
   }
 
   @Post(':id/cancel')
@@ -159,7 +165,11 @@ export class ContractsController {
     @Param('id', ParseIntPipe) id: number,
     @Req() req: DevRequest,
     @Body()
-    dto: { refundUzs?: number; method?: 'CASH' | 'P2P' | 'BANK'; reason?: string },
+    dto: {
+      refundUzs?: number;
+      method?: 'CASH' | 'P2P' | 'BANK';
+      reason?: string;
+    },
   ) {
     return this.service.cancelWithRefund(projectId, id, req.developerId!, dto);
   }

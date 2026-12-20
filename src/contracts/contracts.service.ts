@@ -12,7 +12,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { CrmSettingsService } from '../crm-settings/crm-settings.service';
-import { dec, round2, splitEven, toUzs } from '../common/money';
+import { dec, fromUzs, round2, splitEven, toUzs } from '../common/money';
 import { CreateContractDto } from './dto/create-contract.dto';
 import { UpdateContractDto } from './dto/update-contract.dto';
 import { FilterContractDto } from './dto/filter-contract.dto';
@@ -815,32 +815,55 @@ export class ContractsService {
     contractId: number,
     itemId: number,
     developerId: number,
-    dto: { amountUzs?: number; dueDate?: string },
+    dto: { amount?: number; amountUzs?: number; dueDate?: string },
   ) {
     await this.assertMember(projectId, developerId);
     const item = await this.prisma.paymentScheduleItem.findFirst({
       where: { id: itemId, contractId, contract: { projectId } },
+      include: { contract: { select: { currency: true, exchangeRate: true } } },
     });
     if (!item) throw new NotFoundException('Schedule item not found');
+
+    // Сумма строки в валюте договора; amountUzs — старый способ (для USD пересчитываем по курсу)
+    const { currency, exchangeRate } = item.contract;
+    const places = currency === 'UZS' ? 0 : 2;
+    let amount: Prisma.Decimal | undefined;
+    if (dto.amount != null) {
+      amount = dec(dto.amount).toDecimalPlaces(
+        places,
+        Prisma.Decimal.ROUND_HALF_UP,
+      );
+    } else if (dto.amountUzs != null) {
+      amount =
+        currency === 'UZS'
+          ? dec(Math.round(dto.amountUzs))
+          : fromUzs(BigInt(Math.round(dto.amountUzs)), currency, exchangeRate);
+    }
+    if (amount !== undefined && amount.isNegative()) {
+      throw new BadRequestException(
+        'Сумма платежа не может быть отрицательной',
+      );
+    }
 
     await this.prisma.paymentScheduleItem.update({
       where: { id: itemId },
       data: {
-        ...(dto.amountUzs != null
-          ? { amountUzs: BigInt(Math.round(dto.amountUzs)) }
+        ...(amount !== undefined
+          ? { amount, amountUzs: toUzs(amount, currency, exchangeRate) }
           : {}),
         ...(dto.dueDate ? { dueDate: new Date(dto.dueDate) } : {}),
       },
     });
 
+    const unit = currency === 'UZS' ? 'сум' : 'USD';
     await this.audit(
       projectId,
       'SCHEDULE',
       itemId,
       'UPDATED',
       `График: платёж от ${item.dueDate.toLocaleDateString('ru-RU')} изменён` +
-        (dto.amountUzs != null
-          ? ` (${item.amountUzs.toLocaleString('ru-RU')} → ${Math.round(dto.amountUzs).toLocaleString('ru-RU')} сум)`
+        (amount !== undefined
+          ? ` (${Number(item.amount).toLocaleString('ru-RU')} → ${Number(amount).toLocaleString('ru-RU')} ${unit})`
           : ''),
       developerId,
     );
